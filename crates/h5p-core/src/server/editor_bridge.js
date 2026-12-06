@@ -81,12 +81,76 @@
     } catch (_) {}
   });
 
+  function captureSnapshot() {
+    var t0 = performance.now();
+    var selector = editor.selector;
+    var library = selector ? selector.getCurrentLibrary() || '' : '';
+    var form = selector ? selector.form : undefined;
+    var params = form ? form.params : null;
+    var metadata = form ? form.metadata : null;
+    var liveFields = [];
+    try {
+      if (editor.iframeWindow && editor.iframeWindow.document) {
+        var doc = editor.iframeWindow.document;
+        var inputs = doc.querySelectorAll('input, textarea, select');
+        for (var i = 0; i < inputs.length; i++) {
+          var el = inputs[i];
+          if (el.type === 'checkbox' || el.type === 'radio') {
+            liveFields.push(el.checked ? '1' : '0');
+          } else {
+            liveFields.push(el.value || '');
+          }
+        }
+        var editables = doc.querySelectorAll('[contenteditable="true"]');
+        for (var j = 0; j < editables.length; j++) {
+          liveFields.push(editables[j].innerHTML || '');
+        }
+      }
+    } catch (_) {}
+    var snapshot = JSON.stringify({
+      library: library,
+      params: params,
+      metadata: metadata,
+      liveFields: liveFields,
+    });
+    var durationMs = Math.round((performance.now() - t0) * 100) / 100;
+    var ready = Boolean(form || (!cfg.library && selector));
+    return { snapshot: snapshot, durationMs: durationMs, ready: ready };
+  }
+
   window.addEventListener('message', function (ev) {
     if (ev.source !== window.parent) return;
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'h5p-set-width') {
       document.documentElement.style.setProperty('--editor-max-width', msg.width || '1240px');
+      return;
+    }
+    if (msg.type === 'h5p-request-snapshot') {
+      try {
+        var snap = captureSnapshot();
+        window.parent.postMessage(
+          {
+            type: 'h5p-snapshot-response',
+            requestId: msg.requestId,
+            ok: true,
+            snapshot: snap.snapshot,
+            ready: snap.ready,
+            durationMs: snap.durationMs,
+          },
+          '*'
+        );
+      } catch (e) {
+        window.parent.postMessage(
+          {
+            type: 'h5p-snapshot-response',
+            requestId: msg.requestId,
+            ok: false,
+            error: String(e),
+          },
+          '*'
+        );
+      }
       return;
     }
     if (msg.type === 'h5p-request-content') {

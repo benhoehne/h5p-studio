@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 2 — Native macOS Desktop UX & Multi-Window (`crates/app-tauri` + `ui/`)
-- **Active Work Package:** `WP-20` — Reliable dirty tracking (`D7`)
-- **Branch:** `wp-20-dirty-tracking` (from `main` after completing Phase 1 / `WP-16`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-20`–`WP-24` remaining).
-- **Current Point in Implementation:** Phase 1 100% complete (`WP-16` verified, merged, and pushed). Starting Phase 2 with `WP-20` (snapshot-based dirty tracking in `editor_bridge.js` + `ui/src/main.ts`).
+- **Active Work Package:** `WP-21` — Unsaved-changes guard and session lifecycle (`D8`, `D15`)
+- **Branch:** `wp-21-unsaved-guard` (from `main` after merging `WP-20`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-21`–`WP-24` remaining).
+- **Current Point in Implementation:** `WP-20` verified, merged, and pushed. Starting `WP-21` (async `close_session` waiting on `save_lock`, native `confirm_unsaved` dialog, `guardUnsaved()`, window-close & app-quit interception, idempotent `bootstrap_app` per window label).
 
 ---
 
@@ -39,8 +39,8 @@
   - [x] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — *completed, merged & pushed*
   - [x] **WP-16** Library upload and local install (`D16`, `D17`) — *completed, merged & pushed*
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
-  - [ ] **WP-20** Reliable dirty tracking (`D7`) ← **IN PROGRESS**
-  - [ ] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`)
+  - [x] **WP-20** Reliable dirty tracking (`D7`) — *completed, merged & pushed*
+  - [ ] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) ← **IN PROGRESS**
   - [ ] **WP-22** Multi-window document model (`D14`, `D18`)
   - [ ] **WP-23** Crash recovery *(blocked on Q7)*
   - [ ] **WP-24** Settings persistence and macOS polish
@@ -228,10 +228,25 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Verify `editor.getParams(true)` / `selector.getParams()` in `h5peditor-editor.js` and `h5peditor-library-selector.js` for visual side effects (validation marks).
-- [ ] **Step 2:** Add `h5p-request-snapshot` / `h5p-snapshot-response` message pair in `editor_bridge.js` returning `JSON.stringify({ library, params, metadata })` + timing (`durationMs`).
-- [ ] **Step 3:** Implement baseline settling (every 500 ms until 2 consecutive identical snapshots, max 10 tries), authoritative `isDirty()` (5 s timeout -> dirty), fast `input`/`change` dirty hint + 3 s focused polling updating both directions, and baseline reset on Save.
-- [ ] **Step 4:** Use `isDirty()` in `doNew` and `doOpenDialog`, verify builds & tests.
+- [x] **Step 1:** Verify `editor.getParams(true)` / `selector.getParams()` in `h5peditor-editor.js` and `h5peditor-library-selector.js` for visual side effects (validation marks). *(Confirmed: `getParams()` calls `.validate()` which renders red error boxes; avoided by reading `form.params`, `form.metadata`, and live DOM inputs directly.)*
+- [x] **Step 2:** Add `h5p-request-snapshot` / `h5p-snapshot-response` message pair in `editor_bridge.js` returning `JSON.stringify({ library, params, metadata, liveFields })` + timing (`durationMs`).
+- [x] **Step 3:** Implement baseline settling (every 500 ms until 2 consecutive identical snapshots, max 10 tries), authoritative `isDirty()` (5 s timeout -> dirty), fast `input`/`change` dirty hint + 3 s focused polling updating both directions, and baseline reset on Save.
+- [x] **Step 4:** Use `isDirty()` in `doNew` and `doOpenDialog`, verify builds & tests.
+
+---
+
+## Current Work Package: WP-21 — Unsaved-changes guard and session lifecycle (`D8`, `D15`)
+
+**Goal:** Intercept window close, app quit, New, and Open with a native Save / Don't Save / Cancel dialog, serialize session closing behind `save_lock`, and make `bootstrap_app` idempotent per window label.
+
+### Checklist
+
+- [ ] **Step 1:** Make `WorkspaceManager::close_session` `async` and acquire `save_lock` before removing the session.
+- [ ] **Step 2:** Add `confirm_unsaved(window, title)` native dialog command (`Save` / `Don't Save` / `Cancel`) and `close_window(window)` command.
+- [ ] **Step 3:** Add per-window session map (`HashMap<String, String>`) in `StudioState` so `bootstrap_app` returns the existing session on reload (`D15`).
+- [ ] **Step 4:** Intercept `WindowEvent::CloseRequested` and `RunEvent::ExitRequested` (plus custom `app_quit` menu item `CmdOrCtrl+Q` so quit reliably goes through the guard).
+- [ ] **Step 5:** Implement `guardUnsaved()` in `ui/src/main.ts`, wire it into `doNew`, `doOpenDialog`, `doOpenPath`, and `close-requested`, and remove all `window.confirm` calls.
+- [ ] **Step 6:** Add Rust unit/integration tests for `close_session` waiting on `save_lock` and idempotent window-session lookup; verify `grep -n 'window.confirm' ui/src` is empty.
 
 ---
 
@@ -348,6 +363,11 @@
   - `crates/h5p-core/src/session.rs`: switched `WorkspaceManager` library store to `RwLock<Arc<LibraryStore>>` with `libraries()`, `rescan_libraries()`, and `install_uploaded_h5p()`.
   - `crates/h5p-core/src/server/{ajax.rs,ajax_post.rs,mod.rs}`: wired `POST ?action=library-upload` (streaming upload, installing libraries, copying uploaded media into session `content/`, returning updated `contentTypes`), multipart support in `action=filter`, and clear `OFFLINE_MODE` JSON errors for `library-install` / `get-content`.
   - `crates/h5p-core/tests/library_upload.rs`: added 5 tests (new library install + cache visibility, folder mismatch rejection, extraction limits, failed install leaves no visible folder, offline Hub actions); all 33 offline tests + `integration_v128` passed with zero warnings.
+  - Merged `wp-16-library-upload` into `main` and pushed (`f48ff53`).
+- **WP-20 Steps 1–4 (Completed):**
+  - Verified in `h5peditor-library-selector.js` & `h5peditor-text.js` that `editor.getParams()` calls `.validate()` and renders red error markup on empty required fields; implemented side-effect-free `captureSnapshot()` in `crates/h5p-core/src/server/editor_bridge.js` reading `editor.selector.getCurrentLibrary()`, `form.params`, `form.metadata`, and live DOM input/`[contenteditable]` values directly.
+  - Added `h5p-request-snapshot` / `h5p-snapshot-response` bridge messages, 500 ms × 10 baseline settling, authoritative `isDirty()` (5 s timeout -> dirty), fast `input`/`change` hint + 3 s focused bidirectional polling, and baseline reset on Save in `ui/src/main.ts`.
+  - All checks passed (`ui build` 23.40 kB JS, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, 33 offline tests).
 
 ---
 

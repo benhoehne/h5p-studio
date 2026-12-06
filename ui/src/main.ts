@@ -31,10 +31,23 @@ let serverUrl = '';
 let currentDoc: DocumentSummary | null = null;
 let viewMode: ViewMode = 'edit';
 let reqCounter = 0;
+let baselineSnapshot: string | null = null;
+let baselineFailed = false;
+let baselineGeneration = 0;
+
+interface SnapshotResult {
+  snapshot: string;
+  ready: boolean;
+  durationMs: number;
+}
 
 const pendingRequests = new Map<
   number,
   { resolve: (p: SavePayload) => void; reject: (e: Error) => void }
+>();
+const pendingSnapshots = new Map<
+  number,
+  { resolve: (s: SnapshotResult) => void; reject: (e: Error) => void }
 >();
 
 const $workspace = document.getElementById('workspace') as HTMLElement;
@@ -73,6 +86,9 @@ function currentUiLang(): string {
 
 function loadSessionFrames(doc: DocumentSummary) {
   currentDoc = doc;
+  baselineSnapshot = null;
+  baselineFailed = false;
+  baselineGeneration += 1;
   const bust = Date.now();
   const lang = currentUiLang();
   $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}&lang=${lang}`;
@@ -82,6 +98,91 @@ function loadSessionFrames(doc: DocumentSummary) {
     $framePreview.src = 'about:blank';
   }
   void updateChrome();
+}
+
+function setDirtyState(dirty: boolean) {
+  if (!currentDoc || currentDoc.dirty === dirty) return;
+  currentDoc.dirty = dirty;
+  void invoke('set_dirty', { sessionId: currentDoc.sessionId, dirty });
+  void updateChrome();
+}
+
+function requestEditorSnapshot(timeoutMs = 5000): Promise<SnapshotResult> {
+  return new Promise((resolve, reject) => {
+    const win = $frameEditor.contentWindow;
+    if (!win) {
+      reject(new Error('Editor frame not ready'));
+      return;
+    }
+    const requestId = ++reqCounter;
+    const timer = window.setTimeout(() => {
+      pendingSnapshots.delete(requestId);
+      reject(new Error('Timed out waiting for editor snapshot'));
+    }, timeoutMs);
+
+    pendingSnapshots.set(requestId, {
+      resolve: (snap) => {
+        window.clearTimeout(timer);
+        resolve(snap);
+      },
+      reject: (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    });
+    win.postMessage({ type: 'h5p-request-snapshot', requestId }, '*');
+  });
+}
+
+async function settleBaseline(gen: number) {
+  let prev: string | null = null;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await new Promise((r) => window.setTimeout(r, 500));
+    if (gen !== baselineGeneration || !currentDoc) return;
+    try {
+      const res = await requestEditorSnapshot(2500);
+      if (gen !== baselineGeneration || !currentDoc) return;
+      if (res.ready && prev !== null && res.snapshot === prev) {
+        baselineSnapshot = res.snapshot;
+        baselineFailed = false;
+        setDirtyState(false);
+        return;
+      }
+      prev = res.ready ? res.snapshot : null;
+    } catch {
+      prev = null;
+    }
+  }
+  if (gen === baselineGeneration && currentDoc) {
+    console.warn('Editor snapshot did not settle within 10 attempts; marking document dirty');
+    baselineSnapshot = null;
+    baselineFailed = true;
+    setDirtyState(true);
+  }
+}
+
+async function captureBaselineNow() {
+  try {
+    const res = await requestEditorSnapshot(5000);
+    baselineSnapshot = res.snapshot;
+    baselineFailed = false;
+    setDirtyState(false);
+  } catch {
+    baselineSnapshot = null;
+    baselineFailed = true;
+  }
+}
+
+async function isDirty(): Promise<boolean> {
+  if (!currentDoc) return false;
+  if (baselineFailed) return true;
+  if (baselineSnapshot === null) return currentDoc.dirty;
+  try {
+    const res = await requestEditorSnapshot(5000);
+    return res.snapshot !== baselineSnapshot;
+  } catch {
+    return true;
+  }
 }
 
 function requestEditorContent(strict: boolean): Promise<SavePayload> {
@@ -138,7 +239,7 @@ async function setViewMode(mode: ViewMode) {
 }
 
 async function doNew() {
-  if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and start a new H5P?')) {
+  if ((await isDirty()) && !window.confirm('Discard unsaved changes and start a new H5P?')) {
     return;
   }
   try {
@@ -155,7 +256,7 @@ async function doNew() {
 }
 
 async function doOpenDialog() {
-  if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and open another file?')) {
+  if ((await isDirty()) && !window.confirm('Discard unsaved changes and open another file?')) {
     return;
   }
   try {
@@ -218,6 +319,7 @@ async function doSave(forceSaveAs = false) {
     if (saved) {
       currentDoc = saved;
       void updateChrome();
+      await captureBaselineNow();
       setStatus(`Saved atomically in ${Math.round(performance.now() - t0)} ms`, 'ok');
     } else {
       setStatus('Save canceled');
@@ -236,12 +338,26 @@ window.addEventListener('message', (ev) => {
       { type: 'h5p-set-width', width: $selWidth.value },
       '*'
     );
+    void settleBaseline(baselineGeneration);
     return;
   }
-  if (msg.type === 'h5p-editor-dirty' && currentDoc && !currentDoc.dirty) {
-    currentDoc.dirty = true;
-    void invoke('set_dirty', { sessionId: currentDoc.sessionId, dirty: true });
-    void updateChrome();
+  if (msg.type === 'h5p-editor-dirty') {
+    setDirtyState(true);
+    return;
+  }
+  if (msg.type === 'h5p-snapshot-response') {
+    const waiter = pendingSnapshots.get(msg.requestId);
+    if (!waiter) return;
+    pendingSnapshots.delete(msg.requestId);
+    if (msg.ok) {
+      waiter.resolve({
+        snapshot: msg.snapshot,
+        ready: Boolean(msg.ready),
+        durationMs: typeof msg.durationMs === 'number' ? msg.durationMs : 0,
+      });
+    } else {
+      waiter.reject(new Error(msg.error || 'Could not capture editor snapshot'));
+    }
     return;
   }
   if (msg.type === 'h5p-content-response') {
@@ -325,6 +441,20 @@ async function init() {
   serverUrl = boot.serverUrl;
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
   loadSessionFrames(boot.document);
+
+  let dirtyPollInFlight = false;
+  window.setInterval(() => {
+    if (dirtyPollInFlight || !document.hasFocus() || !currentDoc || baselineSnapshot === null) {
+      return;
+    }
+    dirtyPollInFlight = true;
+    void isDirty()
+      .then((dirty) => setDirtyState(dirty))
+      .catch(() => setDirtyState(true))
+      .finally(() => {
+        dirtyPollInFlight = false;
+      });
+  }, 3000);
 }
 
 void init().catch((err) => {
