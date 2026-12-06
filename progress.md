@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-12` — Server lockdown (`D9`) — **COMPLETED** (on `wp-12-server-lockdown`)
-- **Branch:** `wp-12-server-lockdown` (from `main` at `2613d3d`)
-- **Current Point in Implementation:** `WP-12` complete and verified (22 offline tests pass including all 3 `server_lockdown` tests, plus `integration_v128`, `media_pruning`, and prefixed `smoke_real_packages` checks). Next unblocked work packages: **WP-13 (Non-blocking I/O — D10)**, **WP-14 (Learner state resume — D11)**, and **WP-15 (Localization & manifest cleanup — D12, D13)**.
+- **Active Work Package:** `WP-13` — Non-blocking I/O (`D10`) — **COMPLETED** (on `wp-13-non-blocking-io`)
+- **Branch:** `wp-13-non-blocking-io` (from `main` at `2d7abec`)
+- **Current Point in Implementation:** 8 of 24 roadmap work packages complete (`WP-01`, `WP-02`, `WP-03`, `WP-04`, `fix-open-dialog`, `WP-10`, `WP-11`, `WP-12`, `WP-13`). Remaining in Phase 1: `WP-14`, `WP-15`, `WP-16`. Next unblocked: **WP-14 (Learner state resume — D11)** and **WP-15 (Localization & manifest cleanup — D12, D13)**.
 
 ---
 
@@ -19,9 +19,9 @@
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
   - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed, merged & pushed*
   - [x] **WP-11** Unused media pruning on save — *completed, merged & pushed*
-  - [x] **WP-12** Server lockdown (`D9`) — *completed & verified*
-  - [ ] **WP-13** Non-blocking I/O (`D10`) ← **NEXT UNBLOCKED**
-  - [ ] **WP-14** Learner state resume (`D11`)
+  - [x] **WP-12** Server lockdown (`D9`) — *completed, merged & pushed*
+  - [x] **WP-13** Non-blocking I/O (`D10`) — *completed & verified*
+  - [ ] **WP-14** Learner state resume (`D11`) ← **NEXT UNBLOCKED**
   - [ ] **WP-15** Localization and manifest cleanup (`D12`, `D13`)
   - [ ] **WP-16** Library upload and local install (`D16`, `D17`)
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
@@ -151,6 +151,20 @@
 
 ---
 
+## Current Work Package: WP-13 — Non-blocking I/O (`D10`)
+
+**Goal:** Ensure opening/creating/preview-syncing packages and uploading large files never block the main thread or async runtime, and serving library files never clones the library index.
+
+### Checklist
+
+- [x] **Step 1:** Make `bootstrap_app`, `new_document`, and `apply_preview_state` `async` using `tauri::async_runtime::spawn_blocking` (`open_document` and `open_document_dialog` already do).
+- [x] **Step 2:** Stream multipart uploads chunk-by-chunk (`field.chunk().await` + `tokio::fs::File`) in `ajax_post.rs` and read image dimensions from disk (`imagesize::size`).
+- [x] **Step 3:** Offload `read_semantics`, `read_language_raw`, `list_languages`, and `has_file` reads in AJAX handlers to `tokio::task::spawn_blocking`.
+- [x] **Step 4:** Precompute `Arc<HashMap<LibraryId, InstalledLibrary>>` views in `LibraryStore` and cache per-session `library_view` in `DocumentSession` (rebuilt only on `set_library_set`).
+- [x] **Step 5:** Add tests: 20 concurrent library file requests returning `200`, 50 MB streaming upload length check, shared `Arc` view check, and verify all existing tests + `grep` checks.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -235,11 +249,20 @@
   - `crates/h5p-core/src/session.rs`, `crates/app-tauri/src/{commands.rs,main.rs}`, `ui/src/main.ts`: added `WorkspaceManager::reset_user_data` and Tauri command `reset_learner_state`, replaced cross-origin `DELETE` fetch in `ui/src/main.ts`, and added `ev.source !== $frameEditor.contentWindow` check.
   - `crates/h5p-core/tests/server_lockdown.rs`: added 3 offline tests (prefix/Host/no-CORS enforcement, every player/editor URL prefixed, live `start_server` TCP check); updated `synthetic_engine.rs`, `integration_v128.rs`, and `smoke_real_packages.rs` (also asserting every player/editor URL carries the secret prefix).
   - All checks passed: `ui build` (`21.77 kB` JS, `2.61 kB` CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (22 passed, 11 ignored), `integration_v128`, `media_pruning`, and prefixed `smoke_real_packages`.
+  - Merged `wp-12-server-lockdown` into `main` and pushed (`2d7abec`).
+- **WP-13 Steps 1–5 (Completed):**
+  - `crates/app-tauri/src/commands.rs`: converted `bootstrap_app`, `new_document`, and `apply_preview_state` to `async` with `tauri::async_runtime::spawn_blocking`; only memory-only commands (`switch_library_set`, `set_dirty`, `reset_learner_state`) remain synchronous.
+  - `crates/h5p-core/src/libraries.rs` & `crates/h5p-core/src/session.rs`: precomputed `classic_view` and `v128_view` as `Arc<HashMap<LibraryId, InstalledLibrary>>` inside `LibraryStore::scan`, added `prepared_view`, cached `library_view` per `DocumentSession` (rebuilt only on `set_library_set`), and updated all handlers to share `Arc::clone(&s.library_view)` with zero per-request cloning.
+  - `crates/h5p-core/src/server/ajax_post.rs`: replaced `field.bytes().await` + `std::fs::write` with chunked `field.chunk().await` streaming into `tokio::fs::File`, reading image dimensions via `imagesize::size` in `spawn_blocking`; offloaded `translations` file reads to `spawn_blocking`.
+  - `crates/h5p-core/src/server/ajax.rs`: offloaded `handle_content_type_cache` and `handle_get_library` file I/O (`has_file`, `read_semantics`, `read_language_raw`, `list_languages`) to `tokio::task::spawn_blocking`.
+  - `crates/h5p-core/tests/non_blocking_io.rs`: added 3 offline tests (20 concurrent library file requests returning `200`, 50 MB streaming upload exact byte length check, shared `Arc::ptr_eq` prepared view check).
+  - All checks passed: `grep -n 'field.bytes' crates/h5p-core/src` empty, `grep -n '^pub fn' crates/app-tauri/src/commands.rs` lists only memory-only commands, `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (25 passed, 11 ignored), `integration_v128`, `media_pruning`.
 
 ---
 
 ## Next Up
 
-1. **WP-13 (Non-blocking I/O — D10):** Move blocking commands/handlers to `spawn_blocking`/async, stream uploads to disk, avoid cloning the full library index per request.
-2. **WP-14 (Learner state resume — D11):** Wire `H5PIntegration.user` and restore stored `contentUserData` in `render_player`.
-3. **WP-15 (Localization & manifest cleanup — D12, D13):** Support localized editor languages and make `core-1.28.toml` the single source.
+1. **WP-14 (Learner state resume — D11):** Wire `H5PIntegration.user` and restore stored `contentUserData` in `render_player`.
+2. **WP-15 (Localization & manifest cleanup — D12, D13):** Support localized editor languages and make `core-1.28.toml` the single source.
+3. **WP-16 (Library upload & local install — D16, D17):** `library-upload` into user overlay with extraction limits.
+4. **Phase 2 (UX & safety for first release):** `WP-20` (reliable dirty tracking), `WP-21` (unsaved-changes guard on close/quit), `WP-22` (multi-window), `WP-23` (crash recovery), `WP-24` (settings/polish), then `WP-40` (`.app`/`.dmg` bundling).

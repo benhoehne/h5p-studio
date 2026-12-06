@@ -19,18 +19,19 @@ pub struct BootstrapResponse {
 }
 
 #[tauri::command]
-pub fn bootstrap_app(state: State<'_, StudioState>) -> Result<BootstrapResponse, String> {
-    let doc = if let Some(path) = &state.initial_file {
-        state
-            .workspace
-            .open_h5p(path, LibrarySet::V128)
-            .map_err(|e| e.to_string())?
-    } else {
-        state
-            .workspace
-            .create_new(LibrarySet::V128)
-            .map_err(|e| e.to_string())?
-    };
+pub async fn bootstrap_app(state: State<'_, StudioState>) -> Result<BootstrapResponse, String> {
+    let workspace = state.workspace.clone();
+    let initial_file = state.initial_file.clone();
+    let doc = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(path) = &initial_file {
+            workspace.open_h5p(path, LibrarySet::V128)
+        } else {
+            workspace.create_new(LibrarySet::V128)
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to join bootstrap task: {e}"))?
+    .map_err(|e| e.to_string())?;
     Ok(BootstrapResponse {
         server_url: state.server.base_url.clone(),
         document: doc,
@@ -38,18 +39,21 @@ pub fn bootstrap_app(state: State<'_, StudioState>) -> Result<BootstrapResponse,
 }
 
 #[tauri::command]
-pub fn new_document(
+pub async fn new_document(
     state: State<'_, StudioState>,
     library_set: LibrarySet,
     previous_session_id: Option<String>,
 ) -> Result<DocumentSummary, String> {
-    if let Some(prev) = previous_session_id {
-        let _ = state.workspace.close_session(&prev);
-    }
-    state
-        .workspace
-        .create_new(library_set)
-        .map_err(|e| e.to_string())
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(prev) = previous_session_id {
+            let _ = workspace.close_session(&prev);
+        }
+        workspace.create_new(library_set)
+    })
+    .await
+    .map_err(|e| format!("Failed to join new_document task: {e}"))?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -134,14 +138,15 @@ pub async fn open_document_dialog(
 }
 
 #[tauri::command]
-pub fn apply_preview_state(
+pub async fn apply_preview_state(
     state: State<'_, StudioState>,
     session_id: String,
     payload: SavePayload,
 ) -> Result<DocumentSummary, String> {
-    state
-        .workspace
-        .apply_editor_state(&session_id, payload)
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || workspace.apply_editor_state(&session_id, payload))
+        .await
+        .map_err(|e| format!("Failed to join preview task: {e}"))?
         .map_err(|e| e.to_string())
 }
 

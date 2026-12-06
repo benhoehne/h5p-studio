@@ -5,6 +5,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct InstalledLibrary {
@@ -18,9 +19,9 @@ pub struct InstalledLibrary {
 /// instantaneously between `v128` and `classic` without copying files.
 #[derive(Debug, Clone)]
 pub struct LibraryStore {
-    classic: HashMap<LibraryId, InstalledLibrary>,
-    v128_overlay: HashMap<LibraryId, InstalledLibrary>,
-    user_overlay: HashMap<LibraryId, InstalledLibrary>,
+    classic_view: Arc<HashMap<LibraryId, InstalledLibrary>>,
+    v128_view: Arc<HashMap<LibraryId, InstalledLibrary>>,
+    has_v128: bool,
 }
 
 impl LibraryStore {
@@ -34,44 +35,63 @@ impl LibraryStore {
             Some(dir) if dir.is_dir() => scan_dir(dir)?,
             _ => HashMap::new(),
         };
+        let has_v128 = !v128_overlay.is_empty();
+
+        let mut classic_map = classic.clone();
+        for (k, v) in &user_overlay {
+            classic_map.insert(k.clone(), v.clone());
+        }
+
+        let mut v128_map = classic;
+        for (k, v) in v128_overlay {
+            v128_map.insert(k, v);
+        }
+        for (k, v) in user_overlay {
+            v128_map.insert(k, v);
+        }
+
         Ok(Self {
-            classic,
-            v128_overlay,
-            user_overlay,
+            classic_view: Arc::new(classic_map),
+            v128_view: Arc::new(v128_map),
+            has_v128,
         })
     }
 
     pub fn has_v128_overlay(&self) -> bool {
-        !self.v128_overlay.is_empty()
+        self.has_v128
     }
 
     pub fn count(&self, set: LibrarySet) -> usize {
-        self.merged_view(set, None).len()
+        self.prepared_view(set).len()
     }
 
+    /// Returns the shared pre-merged view for the given library set in O(1) without cloning.
+    pub fn prepared_view(&self, set: LibrarySet) -> Arc<HashMap<LibraryId, InstalledLibrary>> {
+        match set {
+            LibrarySet::Classic => Arc::clone(&self.classic_view),
+            LibrarySet::V128 => Arc::clone(&self.v128_view),
+        }
+    }
+
+    /// Builds (or shares) a session's library view: embedded libraries as lowest-precedence
+    /// fallback, overridden by the prepared installed view (`user > v128 > classic > embedded`).
     pub fn merged_view(
         &self,
         set: LibrarySet,
         session_libs: Option<&HashMap<LibraryId, InstalledLibrary>>,
-    ) -> HashMap<LibraryId, InstalledLibrary> {
-        let mut out = HashMap::new();
-        if let Some(local) = session_libs {
-            for (k, v) in local {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-        for (k, v) in &self.classic {
+    ) -> Arc<HashMap<LibraryId, InstalledLibrary>> {
+        let prepared = self.prepared_view(set);
+        let Some(local) = session_libs.filter(|m| !m.is_empty()) else {
+            return prepared;
+        };
+        let mut out = HashMap::with_capacity(local.len() + prepared.len());
+        for (k, v) in local {
             out.insert(k.clone(), v.clone());
         }
-        if set == LibrarySet::V128 {
-            for (k, v) in &self.v128_overlay {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-        for (k, v) in &self.user_overlay {
+        for (k, v) in prepared.iter() {
             out.insert(k.clone(), v.clone());
         }
-        out
+        Arc::new(out)
     }
 
     pub fn resolve<'a>(

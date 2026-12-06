@@ -39,11 +39,11 @@ pub async fn render_player(
 
     let (h5p_json, content_json, view) = {
         let s = session_arc.read();
-        let view = state
-            .workspace
-            .libraries
-            .merged_view(s.library_set, Some(&s.embedded_libraries));
-        (s.h5p_json.clone(), s.content_json.clone(), view)
+        (
+            s.h5p_json.clone(),
+            s.content_json.clone(),
+            std::sync::Arc::clone(&s.library_view),
+        )
     };
 
     let Some(main_id) = h5p_json.main_library_id() else {

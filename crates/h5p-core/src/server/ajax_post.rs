@@ -9,7 +9,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
-use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 pub async fn handle_post_ajax(
@@ -26,13 +28,7 @@ pub async fn handle_post_ajax(
             .into_response();
     };
     let action = q.action.as_deref().unwrap_or("");
-    let view = {
-        let s = session_arc.read();
-        state
-            .workspace
-            .libraries
-            .merged_view(s.library_set, Some(&s.embedded_libraries))
-    };
+    let view = Arc::clone(&session_arc.read().library_view);
 
     match action {
         "files" => handle_file_upload(&session_arc, req).await,
@@ -59,19 +55,30 @@ pub async fn handle_post_ajax(
             Json(Value::Array(out)).into_response()
         }
         "translations" => {
-            let lang = q.language.as_deref().unwrap_or("en");
+            let lang = q.language.unwrap_or_else(|| "en".to_string());
             let libs = extract_library_list(req).await;
-            let mut data = Map::new();
-            for uber in libs {
-                if let Some(id) = LibraryId::parse(&uber) {
-                    if let Some(lib) = LibraryStore::resolve(&view, &id) {
-                        if let Some(raw) = lib.read_language_raw(lang) {
-                            data.insert(uber, Value::String(raw));
+            let res = tokio::task::spawn_blocking(move || {
+                let mut data = Map::new();
+                for uber in libs {
+                    if let Some(id) = LibraryId::parse(&uber) {
+                        if let Some(lib) = LibraryStore::resolve(&view, &id) {
+                            if let Some(raw) = lib.read_language_raw(&lang) {
+                                data.insert(uber, Value::String(raw));
+                            }
                         }
                     }
                 }
+                data
+            })
+            .await;
+            match res {
+                Ok(data) => Json(json!({ "success": true, "data": data })).into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response(),
             }
-            Json(json!({ "success": true, "data": data })).into_response()
         }
         "filter" => {
             let body_bytes = axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024)
@@ -106,12 +113,21 @@ async fn handle_file_upload(
             .into_response();
     };
 
-    let mut file_bytes: Option<Bytes> = None;
+    let tmp_dir = session_arc.read().tmp_dir();
+    if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    let mut staged_path: Option<PathBuf> = None;
     let mut file_name = String::from("upload.bin");
     let mut content_type = String::from("application/octet-stream");
     let mut field_type = String::from("file");
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    while let Ok(Some(mut field)) = multipart.next_field().await {
         let name = field.name().unwrap_or("").to_string();
         if name == "file" {
             if let Some(fnm) = field.file_name() {
@@ -120,9 +136,49 @@ async fn handle_file_upload(
             if let Some(ct) = field.content_type() {
                 content_type = ct.to_string();
             }
-            if let Ok(bytes) = field.bytes().await {
-                file_bytes = Some(bytes);
+            let part_path = tmp_dir.join(format!(".upload-{}.part", Uuid::new_v4().simple()));
+            let mut file = match tokio::fs::File::create(&part_path).await {
+                Ok(f) => f,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": e.to_string()})),
+                    )
+                        .into_response();
+                }
+            };
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if let Err(e) = file.write_all(&chunk).await {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({"error": e.to_string()})),
+                            )
+                                .into_response();
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": e.to_string()})),
+                        )
+                            .into_response();
+                    }
+                }
             }
+            if let Err(e) = file.flush().await {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+            staged_path = Some(part_path);
         } else if name == "field" {
             if let Ok(txt) = field.text().await {
                 if let Ok(v) = serde_json::from_str::<Value>(&txt) {
@@ -134,7 +190,7 @@ async fn handle_file_upload(
         }
     }
 
-    let Some(bytes) = file_bytes else {
+    let Some(part_path) = staged_path else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "No file uploaded"})),
@@ -168,12 +224,12 @@ async fn handle_file_upload(
 
     let unique = format!("{}-{}.{ext}", field_type, Uuid::new_v4().simple());
     let rel_path = format!("{subdir}/{unique}");
-    let tmp_dir = session_arc.read().tmp_dir();
     let dst = tmp_dir.join(&rel_path);
     if let Some(parent) = dst.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = tokio::fs::create_dir_all(parent).await;
     }
-    if let Err(e) = fs::write(&dst, &bytes) {
+    if let Err(e) = tokio::fs::rename(&part_path, &dst).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),
@@ -184,7 +240,8 @@ async fn handle_file_upload(
     let mut resp = Map::new();
     resp.insert("path".into(), Value::String(format!("{rel_path}#tmp")));
     resp.insert("mime".into(), Value::String(mime));
-    if let Ok(dim) = imagesize::blob_size(&bytes) {
+    let dst_for_dim = dst.clone();
+    if let Ok(Ok(dim)) = tokio::task::spawn_blocking(move || imagesize::size(&dst_for_dim)).await {
         resp.insert("width".into(), json!(dim.width));
         resp.insert("height".into(), json!(dim.height));
     }

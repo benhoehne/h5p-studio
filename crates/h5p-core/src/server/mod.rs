@@ -230,11 +230,8 @@ async fn serve_library_file(
         };
         let resolved_path = {
             let s = session_arc.read();
-            let view = state
-                .workspace
-                .libraries
-                .merged_view(s.library_set, Some(&s.embedded_libraries));
-            LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(file_path).ok())
+            LibraryStore::resolve(&s.library_view, &lib_id)
+                .and_then(|lib| lib.safe_file_path(file_path).ok())
         };
         return serve_file_with_ranges(resolved_path, req).await;
     }
@@ -242,10 +239,7 @@ async fn serve_library_file(
     let Some(lib_id) = LibraryId::parse(&first) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let view = state
-        .workspace
-        .libraries
-        .merged_view(LibrarySet::V128, None);
+    let view = state.workspace.libraries.prepared_view(LibrarySet::V128);
     let resolved_path =
         LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(&rest).ok());
     serve_file_with_ranges(resolved_path, req).await

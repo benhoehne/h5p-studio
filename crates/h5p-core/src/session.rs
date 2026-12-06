@@ -43,6 +43,7 @@ pub struct DocumentSession {
     pub h5p_json: H5pJson,
     pub content_json: Value,
     pub embedded_libraries: HashMap<LibraryId, InstalledLibrary>,
+    pub library_view: Arc<HashMap<LibraryId, InstalledLibrary>>,
     pub user_data: HashMap<String, String>,
     pub dirty: bool,
     pub save_lock: Arc<AsyncMutex<()>>,
@@ -98,6 +99,7 @@ impl WorkspaceManager {
         fs::create_dir_all(work_dir.path().join("content"))?;
         fs::create_dir_all(work_dir.path().join("tmp"))?;
 
+        let library_view = self.libraries.prepared_view(library_set);
         let session = DocumentSession {
             id,
             work_dir,
@@ -106,6 +108,7 @@ impl WorkspaceManager {
             h5p_json: H5pJson::default(),
             content_json: Value::Object(serde_json::Map::new()),
             embedded_libraries: HashMap::new(),
+            library_view,
             user_data: HashMap::new(),
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
@@ -125,6 +128,9 @@ impl WorkspaceManager {
         let work_dir = tempfile::Builder::new().prefix("h5p-studio-").tempdir()?;
         fs::create_dir_all(work_dir.path().join("tmp"))?;
         let extracted = extract_h5p_package(path, work_dir.path())?;
+        let library_view = self
+            .libraries
+            .merged_view(library_set, Some(&extracted.embedded_libraries));
 
         let session = DocumentSession {
             id,
@@ -134,6 +140,7 @@ impl WorkspaceManager {
             h5p_json: extracted.h5p_json,
             content_json: extracted.content_json,
             embedded_libraries: extracted.embedded_libraries,
+            library_view,
             user_data: HashMap::new(),
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
@@ -169,6 +176,7 @@ impl WorkspaceManager {
         let arc = self.get_session(session_id)?;
         let mut s = arc.write();
         s.library_set = set;
+        s.library_view = self.libraries.merged_view(set, Some(&s.embedded_libraries));
         Ok(s.summary(self.libraries.count(set), self.libraries.has_v128_overlay()))
     }
 
@@ -199,9 +207,7 @@ impl WorkspaceManager {
         let mut params = payload.params;
         promote_tmp_files(&mut params, &s.tmp_dir(), &s.content_dir())?;
 
-        let view = self
-            .libraries
-            .merged_view(s.library_set, Some(&s.embedded_libraries));
+        let view = Arc::clone(&s.library_view);
         let (preloaded_deps, _, missing) = resolve_package_libraries(&main_id, &params, &view);
         for id in &missing {
             tracing::warn!(library = %id, "Missing library while applying editor state");
@@ -252,9 +258,7 @@ impl WorkspaceManager {
 
         let (h5p_json, content_json, content_dir, library_view, all_required_libs) = {
             let s = arc.read();
-            let view = self
-                .libraries
-                .merged_view(s.library_set, Some(&s.embedded_libraries));
+            let view = Arc::clone(&s.library_view);
             let (_, all_libs, missing) =
                 resolve_package_libraries(&main_id, &s.content_json, &view);
             if !missing.is_empty() {
