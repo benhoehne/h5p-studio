@@ -244,7 +244,7 @@ impl WorkspaceManager {
 
         self.apply_editor_state(session_id, payload)?;
 
-        let (h5p_json, content_dir, library_view, all_required_libs) = {
+        let (h5p_json, content_json, content_dir, library_view, all_required_libs) = {
             let s = arc.read();
             let view = self
                 .libraries
@@ -259,7 +259,13 @@ impl WorkspaceManager {
                     .join(", ");
                 return Err(H5pError::LibraryNotFound(names));
             }
-            (s.h5p_json.clone(), s.content_dir(), view, all_libs)
+            (
+                s.h5p_json.clone(),
+                s.content_json.clone(),
+                s.content_dir(),
+                view,
+                all_libs,
+            )
         };
 
         let target_clone = target_path.clone();
@@ -267,6 +273,7 @@ impl WorkspaceManager {
             write_h5p_package_atomic(
                 &target_clone,
                 &h5p_json,
+                &content_json,
                 &content_dir,
                 &library_view,
                 &all_required_libs,

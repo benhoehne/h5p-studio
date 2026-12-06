@@ -105,10 +105,81 @@ pub fn find_libraries_in_params(val: &Value, out: &mut HashSet<LibraryId>) {
     }
 }
 
+fn collect_json_strings<'a>(val: &'a Value, out: &mut Vec<&'a str>) {
+    match val {
+        Value::String(s) => out.push(s.as_str()),
+        Value::Array(arr) => {
+            for v in arr {
+                collect_json_strings(v, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_json_strings(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Decides which files under `content/` to include when saving an `.h5p` archive.
+/// Returns `(kept_rel_paths, pruned_rel_paths)` using `/` separators relative to `content_dir`.
+///
+/// Conservative rule:
+/// - Always keep `content.json` and every file directly inside `content/`.
+/// - Keep any file in a subfolder when its path relative to `content/` occurs in any string
+///   value of `content_json`.
+/// - Everything else is left out of the archive (and never deleted from `content_dir`).
+pub fn select_content_files_to_keep(
+    content_dir: &Path,
+    content_json: &Value,
+) -> Result<(HashSet<String>, Vec<String>)> {
+    let mut strings = Vec::new();
+    collect_json_strings(content_json, &mut strings);
+
+    let mut kept = HashSet::new();
+    let mut pruned = Vec::new();
+
+    if !content_dir.is_dir() {
+        return Ok((kept, pruned));
+    }
+
+    for entry_res in WalkDir::new(content_dir) {
+        let entry = entry_res.map_err(|e| {
+            let err_path = e.path().unwrap_or(content_dir);
+            H5pError::SaveFailed(format!("Failed to read {}: {e}", err_path.display()))
+        })?;
+        let path = entry.path();
+        if path == content_dir || !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(content_dir)
+            .map_err(|e| H5pError::SaveFailed(e.to_string()))?;
+        let name = rel.to_string_lossy().replace('\\', "/");
+        // Intentionally skip dotfiles and hidden directories (e.g. .DS_Store, .git).
+        if name.starts_with('.') || name.contains("/.") {
+            continue;
+        }
+        let is_top_level = !name.contains('/');
+        if name == "content.json"
+            || is_top_level
+            || strings.iter().any(|s| s.contains(name.as_str()))
+        {
+            kept.insert(name);
+        } else {
+            pruned.push(name);
+        }
+    }
+    pruned.sort();
+    Ok((kept, pruned))
+}
+
 /// Atomically writes a complete `.h5p` archive via temp file + `sync_all()` + ZIP verification + `rename()`.
 pub fn write_h5p_package_atomic(
     target_path: &Path,
     h5p_json: &H5pJson,
+    content_json: &Value,
     content_dir: &Path,
     library_view: &HashMap<LibraryId, InstalledLibrary>,
     all_required_libs: &[InstalledLibrary],
@@ -117,6 +188,9 @@ pub fn write_h5p_package_atomic(
         .parent()
         .ok_or_else(|| H5pError::SaveFailed("Target path has no parent directory".into()))?;
     fs::create_dir_all(parent)?;
+
+    let (kept_content_files, pruned_files) =
+        select_content_files_to_keep(content_dir, content_json)?;
 
     let file_name = target_path
         .file_name()
@@ -135,7 +209,13 @@ pub fn write_h5p_package_atomic(
         entries_written += 1;
 
         if content_dir.is_dir() {
-            entries_written += add_dir_to_zip(&mut zip, content_dir, "content", opts)?;
+            entries_written += add_dir_to_zip(
+                &mut zip,
+                content_dir,
+                "content",
+                opts,
+                Some(&kept_content_files),
+            )?;
         }
 
         let mut written_dirs = HashSet::new();
@@ -146,7 +226,7 @@ pub fn write_h5p_package_atomic(
                     .get(&lib.id)
                     .map(|l| l.dir.as_path())
                     .unwrap_or(lib.dir.as_path());
-                entries_written += add_dir_to_zip(&mut zip, resolved_dir, &folder, opts)?;
+                entries_written += add_dir_to_zip(&mut zip, resolved_dir, &folder, opts, None)?;
             }
         }
 
@@ -186,6 +266,11 @@ pub fn write_h5p_package_atomic(
             {
                 File::open(parent)?.sync_all()?;
             }
+            tracing::info!(
+                pruned_count = pruned_files.len(),
+                pruned_files = ?pruned_files,
+                "Saved H5P archive (unused media pruning)"
+            );
             Ok(())
         }
         Err(err) => {
@@ -200,7 +285,20 @@ fn add_dir_to_zip(
     src_dir: &Path,
     zip_prefix: &str,
     opts: SimpleFileOptions,
+    allowed_files: Option<&HashSet<String>>,
 ) -> Result<usize> {
+    let kept_dirs: Option<HashSet<String>> = allowed_files.map(|files| {
+        let mut dirs = HashSet::new();
+        for f in files {
+            let mut cur = f.as_str();
+            while let Some((parent, _)) = cur.rsplit_once('/') {
+                dirs.insert(parent.to_string());
+                cur = parent;
+            }
+        }
+        dirs
+    });
+
     let mut count: usize = 0;
     for entry_res in WalkDir::new(src_dir) {
         let entry = entry_res.map_err(|e| {
@@ -221,9 +319,19 @@ fn add_dir_to_zip(
         }
         let zip_path = format!("{zip_prefix}/{name}");
         if entry.file_type().is_dir() {
+            if let Some(dirs) = &kept_dirs {
+                if !dirs.contains(&name) {
+                    continue;
+                }
+            }
             zip.add_directory(zip_path, opts)?;
             count += 1;
         } else if entry.file_type().is_file() {
+            if let Some(files) = allowed_files {
+                if !files.contains(&name) {
+                    continue;
+                }
+            }
             let mut f = File::open(path).map_err(|e| {
                 H5pError::SaveFailed(format!("Failed to open {}: {e}", path.display()))
             })?;

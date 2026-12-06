@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-10` — Save integrity (`D4`, `D5`, `D6`) — **COMPLETED** (on `wp-10-save-integrity`)
-- **Branch:** `wp-10-save-integrity` (from `main` at `73c3d4d`)
-- **Current Point in Implementation:** `WP-10` complete and verified (all 7 save-integrity tests + 8 synthetic tests + 3 integration_v128 tests pass; all 4 real fixtures × 2 library sets save cleanly with zero missing libraries). Next unblocked work packages: **WP-11 (Unused media pruning on save)** and **WP-12 (Server lockdown — D9)**.
+- **Active Work Package:** `WP-11` — Unused media pruning on save — **COMPLETED** (on `wp-11-unused-media-pruning`)
+- **Branch:** `wp-11-unused-media-pruning` (from `main` at `88015bb`)
+- **Current Point in Implementation:** `WP-11` complete and verified (19 offline tests pass + real-fixture zero-pruning test + `integration_v128` pass). Next unblocked work package: **WP-12 (Server lockdown — D9)**.
 
 ---
 
@@ -17,9 +17,9 @@
   - [x] **WP-04** Automated protocol smoke tests — *completed (findings documented)*
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
-  - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed & verified*
-  - [ ] **WP-11** Unused media pruning on save ← **NEXT UNBLOCKED**
-  - [ ] **WP-12** Server lockdown (`D9`) *(also unblocked)*
+  - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed, merged & pushed*
+  - [x] **WP-11** Unused media pruning on save — *completed & verified*
+  - [ ] **WP-12** Server lockdown (`D9`) ← **NEXT UNBLOCKED**
   - [ ] **WP-13** Non-blocking I/O (`D10`)
   - [ ] **WP-14** Learner state resume (`D11`)
   - [ ] **WP-15** Localization and manifest cleanup (`D12`, `D13`)
@@ -121,6 +121,20 @@
 
 ---
 
+## Current Work Package: WP-11 — Unused media pruning on save
+
+**Goal:** Leave unreferenced media files under `content/` out of the saved `.h5p` archive (without deleting them from the session's work directory), using a conservative string-containment rule.
+
+### Checklist
+
+- [x] **Step 1:** Add conservative content-file selection helper in `crates/h5p-core/src/package.rs` (collect all strings in `content.json`, keep `content.json`, keep top-level files directly in `content/`, keep subfolder files whose relative path occurs in any collected string).
+- [x] **Step 2:** Wire the filter into `write_h5p_package_atomic` / `save_session` without deleting any files from the session work folder.
+- [x] **Step 3:** Log one `tracing::info!` line per save with the count and paths of pruned files.
+- [x] **Step 4:** Add synthetic tests (referenced image kept; deleted reference omitted from archive while kept in work dir; HTML-embedded path kept; top-level `content/` file kept).
+- [x] **Step 5:** Add `#[ignore]` real-fixture test verifying zero files are left out when saving each fixture unchanged, and report before/after file counts per fixture.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -191,11 +205,17 @@
   - `crates/h5p-core/src/server/{render.rs,ajax.rs}`: log missing libraries/dependencies via `tracing::warn!`.
   - `crates/h5p-core/tests/save_integrity.rs`: added 7 offline tests covering missing `#tmp` upload, already-promoted `#tmp` file, unsafe `..#tmp` path, missing library reference, `"library"` without `"params"`, save over existing directory (no `.tmp` left), and Unix `0o000` unreadable file.
   - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (17 passed, 10 ignored), `integration_v128 --include-ignored` (3 passed), and all 4 real fixtures × 2 library sets saved cleanly in `smoke_real_packages`.
+  - Merged `wp-10-save-integrity` into `main` and pushed (`88015bb`).
+- **WP-11 Steps 1–5 (Completed):**
+  - `crates/h5p-core/src/package.rs`: added `select_content_files_to_keep` (conservative string-containment rule preserving `content.json`, top-level `content/` files, and subfolder files referenced in any string value of `content.json`), filtered `add_dir_to_zip` (skipping empty pruned subdirs too, without deleting anything from `work_dir`), and logged `pruned_count` + `pruned_files` via `tracing::info!` on each save.
+  - `crates/h5p-core/src/session.rs`: passed `content_json` into `write_h5p_package_atomic`.
+  - `crates/h5p-core/tests/media_pruning.rs`: added 2 synthetic tests (kept/pruned/restored + HTML-embedded path) and 1 `#[ignore]` real-fixture test confirming 0 files pruned across all 4 fixtures (`TEST_M01_Guess_1`: 2→2, `TEST_M01_FillBlanks`: 2→2, `TEST_M01_Quiz`: 1→1, `TEST_M01_SlideDeck`: 7→7).
+  - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (19 passed, 11 ignored), `media_pruning --include-ignored` (3 passed), `integration_v128 --include-ignored` (3 passed).
 
 ---
 
 ## Next Up
 
-1. **WP-11 (Unused media pruning on save):** Leave out unreferenced files under `content/` from the saved archive without deleting them from the work directory.
-2. **WP-12 (Server lockdown — D9):** Per-launch URL path prefix secret, origin restriction, `Host` check.
-3. **WP-05 (Manual WKWebView checklist — Person):** End-to-end manual checklist across fixtures.
+1. **WP-12 (Server lockdown — D9):** Per-launch URL path prefix secret, remove `CorsLayer` (replace Reset Learner State `fetch` with a Tauri command), `Host` check middleware, and `postMessage` `ev.source` validation.
+2. **WP-13 (Non-blocking I/O — D10):** Async commands, streaming uploads, shared library view.
+3. **WP-05 (Manual WKWebView checklist — Person):** End-to-end manual verification across fixtures.
