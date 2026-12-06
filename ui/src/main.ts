@@ -136,41 +136,57 @@ async function doNew() {
   if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and start a new H5P?')) {
     return;
   }
-  const libSet = ($selLibset.value as LibrarySet) || 'v128';
-  const doc = await invoke<DocumentSummary>('new_document', {
-    librarySet: libSet,
-    previousSessionId: currentDoc?.sessionId ?? null,
-  });
-  setStatus('Created new H5P document');
-  loadSessionFrames(doc);
+  try {
+    const libSet = ($selLibset.value as LibrarySet) || 'v128';
+    const doc = await invoke<DocumentSummary>('new_document', {
+      librarySet: libSet,
+      previousSessionId: currentDoc?.sessionId ?? null,
+    });
+    setStatus('Created new H5P document');
+    loadSessionFrames(doc);
+  } catch (err) {
+    setStatus(`New failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+  }
 }
 
 async function doOpenDialog() {
   if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and open another file?')) {
     return;
   }
-  const libSet = ($selLibset.value as LibrarySet) || 'v128';
-  const t0 = performance.now();
-  const doc = await invoke<DocumentSummary | null>('open_document_dialog', {
-    librarySet: libSet,
-    previousSessionId: currentDoc?.sessionId ?? null,
-  });
-  if (doc) {
-    setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
-    loadSessionFrames(doc);
+  try {
+    setStatus('Opening…');
+    const libSet = ($selLibset.value as LibrarySet) || 'v128';
+    const t0 = performance.now();
+    const doc = await invoke<DocumentSummary | null>('open_document_dialog', {
+      librarySet: libSet,
+      previousSessionId: currentDoc?.sessionId ?? null,
+    });
+    if (doc) {
+      setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
+      loadSessionFrames(doc);
+    } else {
+      setStatus('Open canceled');
+    }
+  } catch (err) {
+    setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
   }
 }
 
 async function doOpenPath(path: string) {
-  const libSet = ($selLibset.value as LibrarySet) || 'v128';
-  const t0 = performance.now();
-  const doc = await invoke<DocumentSummary>('open_document', {
-    path,
-    librarySet: libSet,
-    previousSessionId: currentDoc?.sessionId ?? null,
-  });
-  setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
-  loadSessionFrames(doc);
+  try {
+    setStatus('Opening…');
+    const libSet = ($selLibset.value as LibrarySet) || 'v128';
+    const t0 = performance.now();
+    const doc = await invoke<DocumentSummary>('open_document', {
+      path,
+      librarySet: libSet,
+      previousSessionId: currentDoc?.sessionId ?? null,
+    });
+    setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
+    loadSessionFrames(doc);
+  } catch (err) {
+    setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+  }
 }
 
 async function doSave(forceSaveAs = false) {

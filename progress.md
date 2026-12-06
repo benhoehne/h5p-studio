@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 0.5 — Real-content verification
-- **Active Work Package:** `WP-04` — Automated protocol smoke tests — **COMPLETED** (on `wp-04-protocol-smoke-tests`)
-- **Branch:** `wp-04-protocol-smoke-tests`
-- **Current Point in Implementation:** `WP-04` smoke suite implemented and executed (`crates/h5p-core/tests/smoke_real_packages.rs`) with zero server-code changes per Step 5. All HTTP/asset/AJAX/Range checks pass 100%; 5 of 8 round-trip `preloadedDependencies` comparisons report expected `V128` dependency-graph differences and unused `H5P.TrueFalse-1.8` pruning. Ready to proceed to **WP-10 (Save integrity)** (and/or fix the Open-dialog defect noted in WP-03) and **WP-05 (Manual WKWebView checklist)**.
+- **Active Phase:** Phase 0.5 — Real-content verification (hotfix: Open dialog)
+- **Active Work Package:** Open-dialog fix (before `WP-10`)
+- **Branch:** `fix-open-dialog` (from `main` after merging `WP-04`)
+- **Current Point in Implementation:** Applied Open-dialog fix (`crates/app-tauri/src/commands.rs`, `ui/src/main.ts`), rebuilt `./target/release/h5p-studio-app`, and passed all automated checks. Awaiting manual test of File → Open / Open… button from terminal before merging and starting `WP-10 (Save integrity)`.
 
 ---
 
@@ -162,6 +162,11 @@
     - `TEST_M01_Quiz.h5p` (`Classic` & `V128`): drops `H5P.TrueFalse-1.8` (verified unused in `content/content.json`, which only references `H5P.MultiChoice 1.16`).
   - **R3 evidence (`H5P.QuestionSet 1.20` under `V128`):** Because `libraries/H5P.QuestionSet-1.20` and `libraries-v128/H5P.QuestionSet-1.21` coexist in the merged view, exact lookup resolved `H5P.QuestionSet 1.20` (no silent bump to `1.21`), and saved `preloadedDependencies` kept `H5P.QuestionSet-1.20` (while adding `H5P.Components-1.0` + `jQuery.ui-1.10` from `v128`-overridden shared `major.minor` dependencies and dropping unused `H5P.TrueFalse-1.8`).
   - Section 1.5 checks (`ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, offline `cargo test -p h5p-core`) all passed with zero warnings.
+- **Open-dialog Fix (`fix-open-dialog`):**
+  - Merged `wp-04-protocol-smoke-tests` locally into `main` and created branch `fix-open-dialog`.
+  - Updated `crates/app-tauri/src/commands.rs`: replaced `blocking_pick_file()` / `blocking_save_file()` with non-blocking `pick_file` / `save_file` + `tokio::sync::oneshot`, added `.set_parent(&window)`, switched to `FilePath::into_path()`, moved `open_h5p` into `spawn_blocking`, and added `tracing::info!` / `tracing::warn!` logging.
+  - Updated `ui/src/main.ts`: added `try/catch` and status bar messages (`Opening…`, `Open canceled`, `Open failed: …`) to `doOpenDialog`, `doOpenPath`, and `doNew`.
+  - Rebuilt UI (`21.67 kB` JS, `2.61 kB` CSS) and release binary (`target/release/h5p-studio-app`); `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, and `cargo test -p h5p-core` all passed with zero warnings.
 
 ---
 

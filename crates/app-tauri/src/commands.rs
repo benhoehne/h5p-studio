@@ -2,8 +2,8 @@ use h5p_core::{DocumentSummary, LibrarySet, SavePayload, ServerHandle, Workspace
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri::{AppHandle, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 pub struct StudioState {
     pub workspace: Arc<WorkspaceManager>,
@@ -53,45 +53,83 @@ pub fn new_document(
 }
 
 #[tauri::command]
-pub fn open_document(
+pub async fn open_document(
     state: State<'_, StudioState>,
     path: String,
     library_set: LibrarySet,
     previous_session_id: Option<String>,
 ) -> Result<DocumentSummary, String> {
-    let doc = state
-        .workspace
-        .open_h5p(&PathBuf::from(path), library_set)
-        .map_err(|e| e.to_string())?;
+    tracing::info!("open_document requested: path={path} library_set={library_set:?}");
+    let workspace = state.workspace.clone();
+    let path_buf = PathBuf::from(&path);
+    let doc =
+        tauri::async_runtime::spawn_blocking(move || workspace.open_h5p(&path_buf, library_set))
+            .await
+            .map_err(|e| format!("Failed to join open task: {e}"))?
+            .map_err(|e| {
+                tracing::warn!("open_document failed for {path}: {e}");
+                e.to_string()
+            })?;
     if let Some(prev) = previous_session_id {
         let _ = state.workspace.close_session(&prev);
     }
+    tracing::info!(
+        "open_document succeeded: session_id={} main_library={:?}",
+        doc.session_id,
+        doc.main_library
+    );
     Ok(doc)
 }
 
 #[tauri::command]
 pub async fn open_document_dialog(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, StudioState>,
     library_set: LibrarySet,
     previous_session_id: Option<String>,
 ) -> Result<Option<DocumentSummary>, String> {
-    let picked = app
-        .dialog()
+    tracing::info!("open_document_dialog invoked (library_set={library_set:?})");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
         .file()
+        .set_parent(&window)
         .add_filter("H5P Package", &["h5p"])
-        .blocking_pick_file();
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
 
-    let Some(FilePath::Path(path)) = picked else {
+    let picked = rx
+        .await
+        .map_err(|_| "Open file dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        tracing::info!("open_document_dialog canceled by user");
         return Ok(None);
     };
-    let doc = state
-        .workspace
-        .open_h5p(&path, library_set)
-        .map_err(|e| e.to_string())?;
+    let path = file_path.into_path().map_err(|e| {
+        tracing::warn!("open_document_dialog could not convert selected file to path: {e}");
+        format!("Selected file is not a local path: {e}")
+    })?;
+    tracing::info!("open_document_dialog selected path: {}", path.display());
+
+    let workspace = state.workspace.clone();
+    let open_path = path.clone();
+    let doc =
+        tauri::async_runtime::spawn_blocking(move || workspace.open_h5p(&open_path, library_set))
+            .await
+            .map_err(|e| format!("Failed to join open task: {e}"))?
+            .map_err(|e| {
+                tracing::warn!("open_document_dialog failed for {}: {e}", path.display());
+                e.to_string()
+            })?;
     if let Some(prev) = previous_session_id {
         let _ = state.workspace.close_session(&prev);
     }
+    tracing::info!(
+        "open_document_dialog opened session_id={} main_library={:?}",
+        doc.session_id,
+        doc.main_library
+    );
     Ok(Some(doc))
 }
 
@@ -123,12 +161,17 @@ pub async fn save_document(
 #[tauri::command]
 pub async fn save_document_as_dialog(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, StudioState>,
     session_id: String,
     payload: SavePayload,
     suggested_name: Option<String>,
 ) -> Result<Option<DocumentSummary>, String> {
-    let mut dialog = app.dialog().file().add_filter("H5P Package", &["h5p"]);
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("H5P Package", &["h5p"]);
     if let Some(name) = suggested_name {
         let fname = if name.ends_with(".h5p") {
             name
@@ -137,9 +180,19 @@ pub async fn save_document_as_dialog(
         };
         dialog = dialog.set_file_name(fname);
     }
-    let Some(FilePath::Path(mut path)) = dialog.blocking_save_file() else {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    dialog.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "Save file dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
         return Ok(None);
     };
+    let mut path = file_path
+        .into_path()
+        .map_err(|e| format!("Selected save target is not a local path: {e}"))?;
     if path.extension().is_none() {
         path.set_extension("h5p");
     }
