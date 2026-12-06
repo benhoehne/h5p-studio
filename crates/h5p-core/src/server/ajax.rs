@@ -160,8 +160,8 @@ fn handle_get_library(
             .or_else(|| dep.read_language_raw("en"))
         {
             if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                if let Some(ls) = parsed.get("libraryStrings") {
-                    translations.insert(dep.id.machine_name.clone(), ls.clone());
+                if parsed.get("libraryStrings").is_some() {
+                    translations.insert(dep.id.machine_name.clone(), parsed);
                 }
             }
         }

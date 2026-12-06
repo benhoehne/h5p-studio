@@ -126,6 +126,11 @@ async function setViewMode(mode: ViewMode) {
   $workspace.className = `workspace mode-${mode}`;
   document.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  if (mode === 'preview' || mode === 'split') {
+    await syncAndRefreshPreview();
+  }
+}
 
 async function doNew() {
   if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and start a new H5P?')) {
@@ -299,9 +304,3 @@ async function init() {
 void init().catch((err) => {
   setStatus(`Init error: ${err instanceof Error ? err.message : String(err)}`, 'err');
 });
-
-  });
-  if (mode === 'preview' || mode === 'split') {
-    await syncAndRefreshPreview();
-  }
-}

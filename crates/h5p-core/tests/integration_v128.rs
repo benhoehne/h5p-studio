@@ -77,6 +77,7 @@ async fn round_trip_real_v128_package_and_http_routes() {
     assert!(editor_res.starts_with("HTTP/1.1 200 OK"));
     assert!(editor_res.contains("cropper.css"));
     assert!(editor_res.contains("H5PEditor.Editor"));
+    assert!(editor_res.contains("H5PEditor.getAjaxUrl"));
 
     let cache_res = http_get(
         server.addr,

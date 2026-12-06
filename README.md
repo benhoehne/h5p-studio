@@ -6,12 +6,12 @@ A fast, reliable native desktop editor and player for **H5P Core 1.28** `.h5p` p
 
 - **`crates/h5p-core`**: OS-agnostic Rust engine with:
   - Declarative H5P Core 1.28 / Editor 1.28 asset manifest (`assets/h5p/core-1.28.toml`)
-  - Zero-copy layered library store (`libraries-classic` + `libraries-v128` + user overlay) with full multi-version support (`machineName-major.minor`)
+  - Zero-copy layered library store (`libraries` + `libraries-v128` + user overlay) with full multi-version support (`machineName-major.minor`)
   - Safe streaming `.h5p` ZIP extraction (zip-slip protected) and atomic `tmp -> fsync -> rename` package saving
   - Explicit `DocumentSession` state machine with serialized per-document save locks and dirty tracking
   - Embedded `axum` loopback HTTP server (`127.0.0.1:0`) with HTTP byte-range support for `<video>`/`<audio>`, H5P Core 1.28 player/editor rendering, and local H5P AJAX endpoints (100% offline-capable)
 - **`crates/app-tauri`**: Tauri v2 native desktop shell using macOS `WKWebView`, native menus, native Open/Save dialogs, and typed IPC.
-- **`ui/`**: Thin, owned TypeScript shell (~15 KB, no React/MUI bloat) with Edit / Preview / Split View modes, configurable editor width, and instant `v128` / `classic` library set switching.
+- **`ui/`**: Thin, owned TypeScript shell (21.39 kB JS + 2.61 kB CSS, no React/MUI bloat) with Edit / Preview / Split View modes, configurable editor width, and instant `v128` / `classic` library set switching.
 
 ## Quick Start (macOS Apple Silicon)
 

@@ -12,6 +12,19 @@
   H5PEditor.assets = H5PIntegration.editor.assets;
   H5PEditor.baseUrl = '';
   H5PEditor.enableContentHub = false;
+  H5PEditor.getAjaxUrl = function (action, parameters) {
+    var url = H5PIntegration.editor.ajaxPath + action;
+    if (parameters !== undefined) {
+      var separator = url.indexOf('?') === -1 ? '?' : '&';
+      for (var property in parameters) {
+        if (Object.prototype.hasOwnProperty.call(parameters, property)) {
+          url += separator + property + '=' + encodeURIComponent(parameters[property]);
+          separator = '&';
+        }
+      }
+    }
+    return url;
+  };
 
   const cfg = window.__H5P_STUDIO_INIT__ || { library: '', params: '{}' };
   const mountEl = document.getElementById('h5p-editor-mount');
