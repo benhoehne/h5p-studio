@@ -1,10 +1,14 @@
-use crate::windows::{choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo};
+use crate::menu;
+use crate::settings::{AppSettings, WindowBounds};
+use crate::windows::{
+    capture_window_bounds, choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo,
+};
 use h5p_core::{
     DocumentSummary, LibrarySet, RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -23,9 +27,50 @@ pub struct StudioState {
     pub quitting: AtomicBool,
     pub recoverable: Mutex<Vec<RecoverableSession>>,
     pub recovery_offered: AtomicBool,
+    pub settings_path: PathBuf,
+    pub settings: Mutex<AppSettings>,
 }
 
 impl StudioState {
+    pub fn current_library_set(&self) -> LibrarySet {
+        self.settings.lock().unwrap().library_set
+    }
+
+    pub fn saved_window_bounds(&self) -> Option<WindowBounds> {
+        self.settings.lock().unwrap().window_bounds.clone()
+    }
+
+    pub fn save_window_bounds_from(&self, window: &WebviewWindow) {
+        if let Some(bounds) = capture_window_bounds(window) {
+            let mut s = self.settings.lock().unwrap();
+            s.window_bounds = Some(bounds);
+            let _ = s.save_atomic(&self.settings_path);
+        }
+    }
+
+    pub fn record_recent_and_refresh_menu(&self, app: &AppHandle, path: &Path) {
+        let recents = {
+            let mut s = self.settings.lock().unwrap();
+            s.record_recent_file(path);
+            let list = s.prune_missing_recents();
+            let _ = s.save_atomic(&self.settings_path);
+            list
+        };
+        if let Ok(new_menu) = menu::build_menu(app, &recents) {
+            let _ = app.set_menu(new_menu);
+        }
+    }
+
+    pub fn clear_recent_files(&self, app: &AppHandle) {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.recent_files.clear();
+            let _ = s.save_atomic(&self.settings_path);
+        }
+        if let Ok(new_menu) = menu::build_menu(app, &[]) {
+            let _ = app.set_menu(new_menu);
+        }
+    }
     pub fn next_window_label(&self) -> String {
         let n = self.window_counter.fetch_add(1, Ordering::SeqCst);
         format!("doc-{n}")
@@ -65,12 +110,31 @@ impl StudioState {
     /// Returns the existing session for `label` if present, or opens a pre-assigned/queued file
     /// (or creates a blank document), records `label -> session_id`, and returns any remaining
     /// queued paths that should spawn additional windows.
+    #[allow(dead_code)]
     pub fn get_or_create_window_session(
         workspace: &WorkspaceManager,
         window_sessions: &Mutex<HashMap<String, String>>,
         window_initial_files: &Mutex<HashMap<String, PathBuf>>,
         pending_open_files: &Mutex<VecDeque<PathBuf>>,
         label: &str,
+    ) -> Result<(DocumentSummary, Vec<PathBuf>), String> {
+        Self::get_or_create_window_session_with_libset(
+            workspace,
+            window_sessions,
+            window_initial_files,
+            pending_open_files,
+            label,
+            LibrarySet::V128,
+        )
+    }
+
+    pub fn get_or_create_window_session_with_libset(
+        workspace: &WorkspaceManager,
+        window_sessions: &Mutex<HashMap<String, String>>,
+        window_initial_files: &Mutex<HashMap<String, PathBuf>>,
+        pending_open_files: &Mutex<VecDeque<PathBuf>>,
+        label: &str,
+        library_set: LibrarySet,
     ) -> Result<(DocumentSummary, Vec<PathBuf>), String> {
         if let Some(existing_sid) = window_sessions.lock().unwrap().get(label).cloned() {
             if let Ok(summary) = workspace.session_summary(&existing_sid) {
@@ -84,11 +148,11 @@ impl StudioState {
             .or_else(|| pending_open_files.lock().unwrap().pop_front());
         let doc = if let Some(path) = assigned {
             workspace
-                .open_h5p(&path, LibrarySet::V128)
+                .open_h5p(&path, library_set)
                 .map_err(|e| e.to_string())?
         } else {
             workspace
-                .create_new(LibrarySet::V128)
+                .create_new(library_set)
                 .map_err(|e| e.to_string())?
         };
         window_sessions
@@ -105,6 +169,41 @@ impl StudioState {
 pub struct BootstrapResponse {
     pub server_url: String,
     pub document: DocumentSummary,
+    pub settings: AppSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
+    pub library_set: Option<LibrarySet>,
+    pub editor_width: Option<String>,
+    pub editor_language: Option<String>,
+    pub split_ratio: Option<f64>,
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: State<'_, StudioState>,
+    patch: SettingsPatch,
+) -> Result<AppSettings, String> {
+    let mut s = state.settings.lock().unwrap();
+    if let Some(ls) = patch.library_set {
+        s.library_set = ls;
+    }
+    if let Some(w) = patch.editor_width {
+        s.editor_width = w;
+    }
+    if let Some(lang) = patch.editor_language {
+        s.editor_language = lang;
+    }
+    if let Some(r) = patch.split_ratio {
+        if (0.2..=0.8).contains(&r) {
+            s.split_ratio = r;
+        }
+    }
+    s.save_atomic(&state.settings_path)
+        .map_err(|e| e.to_string())?;
+    Ok(s.clone())
 }
 
 #[tauri::command]
@@ -118,18 +217,25 @@ pub async fn bootstrap_app(
     let window_sessions = state.window_sessions.clone();
     let window_initial_files = state.window_initial_files.clone();
     let pending_open_files = state.pending_open_files.clone();
+    let default_lib_set = state.current_library_set();
     let (doc, extra_paths) = tauri::async_runtime::spawn_blocking(move || {
-        StudioState::get_or_create_window_session(
+        StudioState::get_or_create_window_session_with_libset(
             &workspace,
             &window_sessions,
             &window_initial_files,
             &pending_open_files,
             &label,
+            default_lib_set,
         )
     })
     .await
     .map_err(|e| format!("Failed to join bootstrap task: {e}"))??;
 
+    if let Some(src) = &doc.source_path {
+        state.record_recent_and_refresh_menu(&app, Path::new(src));
+    }
+
+    let bounds = state.saved_window_bounds();
     for path in extra_paths {
         let next_label = state.next_window_label();
         state
@@ -137,12 +243,14 @@ pub async fn bootstrap_app(
             .lock()
             .unwrap()
             .insert(next_label.clone(), path);
-        let _ = spawn_document_window(&app, &next_label);
+        let _ = spawn_document_window(&app, &next_label, bounds.as_ref());
     }
 
+    let settings = state.settings.lock().unwrap().clone();
     Ok(BootstrapResponse {
         server_url: state.server.base_url.clone(),
         document: doc,
+        settings,
     })
 }
 
@@ -179,6 +287,7 @@ pub async fn open_path_in_app(
             if let Some(prev_id) = prev {
                 let _ = state.workspace.close_session(&prev_id).await;
             }
+            state.record_recent_and_refresh_menu(app, &path);
             let _ = app.emit_to(&label, "document-loaded", &doc);
             if let Some(win) = app.get_webview_window(&label) {
                 let _ = win.set_focus();
@@ -192,7 +301,8 @@ pub async fn open_path_in_app(
                 .lock()
                 .unwrap()
                 .insert(next_label.clone(), path);
-            spawn_document_window(app, &next_label).map_err(|e| e.to_string())?;
+            let bounds = state.saved_window_bounds();
+            spawn_document_window(app, &next_label, bounds.as_ref()).map_err(|e| e.to_string())?;
             Ok(())
         }
     }
@@ -220,14 +330,16 @@ pub async fn open_file_dialog_from_menu(
         .into_path()
         .map_err(|e| format!("Selected file is not a local path: {e}"))?;
     let asking = parent.as_ref().map(|w| w.label());
-    open_path_in_app(&app, asking, path, LibrarySet::V128).await?;
+    let lib_set = app.state::<StudioState>().current_library_set();
+    open_path_in_app(&app, asking, path, lib_set).await?;
     Ok(true)
 }
 
 #[tauri::command]
 pub async fn new_document(app: AppHandle, state: State<'_, StudioState>) -> Result<(), String> {
     let label = state.next_window_label();
-    spawn_document_window(&app, &label).map_err(|e| e.to_string())?;
+    let bounds = state.saved_window_bounds();
+    spawn_document_window(&app, &label, bounds.as_ref()).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -298,6 +410,7 @@ pub async fn close_window(
     window: WebviewWindow,
     state: State<'_, StudioState>,
 ) -> Result<(), String> {
+    state.save_window_bounds_from(&window);
     let label = window.label().to_string();
     state.closing_windows.lock().unwrap().insert(label.clone());
     let sid = state.window_sessions.lock().unwrap().remove(&label);
@@ -341,16 +454,21 @@ pub async fn apply_preview_state(
 
 #[tauri::command]
 pub async fn save_document(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, StudioState>,
     payload: SavePayload,
 ) -> Result<DocumentSummary, String> {
     let session_id = state.session_id_for_window(window.label())?;
-    state
+    let summary = state
         .workspace
         .save_session(&session_id, payload, None)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(src) = &summary.source_path {
+        state.record_recent_and_refresh_menu(&app, Path::new(src));
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -393,9 +511,10 @@ pub async fn save_document_as_dialog(
     }
     let summary = state
         .workspace
-        .save_session(&session_id, payload, Some(path))
+        .save_session(&session_id, payload, Some(path.clone()))
         .await
         .map_err(|e| e.to_string())?;
+    state.record_recent_and_refresh_menu(&app, &path);
     Ok(Some(summary))
 }
 
@@ -520,7 +639,8 @@ pub async fn recover_document(
             .lock()
             .unwrap()
             .insert(next_label.clone(), doc.session_id.clone());
-        spawn_document_window(&app, &next_label).map_err(|e| e.to_string())?;
+        let bounds = state.saved_window_bounds();
+        spawn_document_window(&app, &next_label, bounds.as_ref()).map_err(|e| e.to_string())?;
         Ok(None)
     }
 }

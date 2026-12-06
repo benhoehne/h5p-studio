@@ -16,9 +16,17 @@ interface DocumentSummary {
   hasV128: boolean;
 }
 
+interface AppSettings {
+  librarySet: LibrarySet;
+  editorWidth: string;
+  editorLanguage: string;
+  splitRatio: number;
+}
+
 interface BootstrapResponse {
   serverUrl: string;
   document: DocumentSummary;
+  settings: AppSettings;
 }
 
 interface SavePayload {
@@ -56,8 +64,10 @@ const $framePreview = document.getElementById('frame-preview') as HTMLIFrameElem
 const $statusFile = document.getElementById('status-file') as HTMLElement;
 const $statusMsg = document.getElementById('status-msg') as HTMLElement;
 const $statusMeta = document.getElementById('status-meta') as HTMLElement;
+const $selLang = document.getElementById('sel-lang') as HTMLSelectElement;
 const $selWidth = document.getElementById('sel-width') as HTMLSelectElement;
 const $selLibset = document.getElementById('sel-libset') as HTMLSelectElement;
+const $splitDivider = document.getElementById('split-divider') as HTMLElement;
 
 function setStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
   $statusMsg.textContent = msg;
@@ -81,7 +91,15 @@ async function updateChrome() {
 }
 
 function currentUiLang(): string {
-  return encodeURIComponent(navigator.language || 'en');
+  const chosen = $selLang?.value || 'auto';
+  const lang = chosen === 'auto' ? navigator.language || 'en' : chosen;
+  return encodeURIComponent(lang);
+}
+
+function applySplitRatio(ratio: number) {
+  const clamped = Math.max(0.25, Math.min(0.75, ratio));
+  $workspace.style.setProperty('--split-left', `${(clamped * 100).toFixed(2)}%`);
+  return clamped;
 }
 
 const AUTOSAVE_INTERVAL_MS = 30_000;
@@ -386,22 +404,61 @@ async function init() {
     });
   });
 
+  $selLang.addEventListener('change', async () => {
+    const lang = $selLang.value;
+    void invoke('update_settings', { patch: { editorLanguage: lang } });
+    if (currentDoc) {
+      setStatus(`Editor language set to ${lang}`, 'ok');
+      loadSessionFrames(currentDoc);
+    }
+  });
+
   $selWidth.addEventListener('change', () => {
     $frameEditor.contentWindow?.postMessage(
       { type: 'h5p-set-width', width: $selWidth.value },
       '*'
     );
+    void invoke('update_settings', { patch: { editorWidth: $selWidth.value } });
   });
 
   $selLibset.addEventListener('change', async () => {
     if (!currentDoc) return;
     const nextSet = $selLibset.value as LibrarySet;
+    void invoke('update_settings', { patch: { librarySet: nextSet } });
     currentDoc = await invoke<DocumentSummary>('switch_library_set', {
       librarySet: nextSet,
     });
     setStatus(`Switched library layer to ${nextSet} (0 ms, zero-copy)`, 'ok');
     loadSessionFrames(currentDoc);
   });
+
+  // Draggable split-view divider (24e)
+  let currentSplitRatio = 0.5;
+  $splitDivider.addEventListener('pointerdown', (ev) => {
+    if (viewMode !== 'split') return;
+    ev.preventDefault();
+    $splitDivider.setPointerCapture(ev.pointerId);
+    $workspace.classList.add('dragging');
+  });
+  $splitDivider.addEventListener('pointermove', (ev) => {
+    if (!$workspace.classList.contains('dragging')) return;
+    const rect = $workspace.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = (ev.clientX - rect.left) / rect.width;
+    currentSplitRatio = applySplitRatio(ratio);
+  });
+  const endSplitDrag = (ev: PointerEvent) => {
+    if (!$workspace.classList.contains('dragging')) return;
+    $workspace.classList.remove('dragging');
+    try {
+      $splitDivider.releasePointerCapture(ev.pointerId);
+    } catch {
+      // Ignore if not captured
+    }
+    void invoke('update_settings', { patch: { splitRatio: currentSplitRatio } });
+  };
+  $splitDivider.addEventListener('pointerup', endSplitDrag);
+  $splitDivider.addEventListener('pointercancel', endSplitDrag);
 
   await listen<string>('menu-action', (event) => {
     switch (event.payload) {
@@ -435,6 +492,12 @@ async function init() {
   const t0 = performance.now();
   const boot = await invoke<BootstrapResponse>('bootstrap_app');
   serverUrl = boot.serverUrl;
+  if (boot.settings) {
+    $selWidth.value = boot.settings.editorWidth || '1240px';
+    $selLang.value = boot.settings.editorLanguage || 'auto';
+    $selLibset.value = boot.settings.librarySet || 'v128';
+    currentSplitRatio = applySplitRatio(boot.settings.splitRatio ?? 0.5);
+  }
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
   loadSessionFrames(boot.document);
 

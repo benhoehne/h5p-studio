@@ -1,5 +1,9 @@
+use crate::settings::WindowBounds;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 #[derive(Debug, Clone)]
 pub struct WindowDocInfo {
@@ -59,13 +63,42 @@ pub fn choose_open_target(
     OpenTarget::NewWindow
 }
 
-pub fn spawn_document_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+pub fn spawn_document_window(
+    app: &AppHandle,
+    label: &str,
+    bounds: Option<&WindowBounds>,
+) -> tauri::Result<WebviewWindow> {
+    let width = bounds.map(|b| b.width.max(1024.0)).unwrap_or(1440.0);
+    let height = bounds.map(|b| b.height.max(680.0)).unwrap_or(920.0);
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title("H5P Studio")
-        .inner_size(1440.0, 920.0)
+        .inner_size(width, height)
         .min_inner_size(1024.0, 680.0)
-        .resizable(true)
-        .build()
+        .resizable(true);
+    if let Some(b) = bounds {
+        let offset = (app.webview_windows().len() as f64) * 24.0;
+        builder = builder.position(b.x + offset, b.y + offset);
+    }
+    builder.build()
+}
+
+pub fn apply_window_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
+    let width = bounds.width.max(1024.0);
+    let height = bounds.height.max(680.0);
+    let _ = window.set_size(LogicalSize::new(width, height));
+    let _ = window.set_position(LogicalPosition::new(bounds.x, bounds.y));
+}
+
+pub fn capture_window_bounds(window: &WebviewWindow) -> Option<WindowBounds> {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let size = window.inner_size().ok()?;
+    let pos = window.outer_position().ok()?;
+    Some(WindowBounds {
+        width: (size.width as f64) / scale,
+        height: (size.height as f64) / scale,
+        x: (pos.x as f64) / scale,
+        y: (pos.y as f64) / scale,
+    })
 }
 
 pub fn focused_window(app: &AppHandle) -> Option<WebviewWindow> {

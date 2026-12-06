@@ -1,7 +1,8 @@
+use std::path::Path;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 
-pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Menu<tauri::Wry>> {
     let app_quit = MenuItem::with_id(
         app,
         "app_quit",
@@ -28,6 +29,31 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     let file_new = MenuItem::with_id(app, "file_new", "New H5P", true, Some("CmdOrCtrl+N"))?;
     let file_open = MenuItem::with_id(app, "file_open", "Open…", true, Some("CmdOrCtrl+O"))?;
+
+    let existing_recents: Vec<(usize, &String)> = recent_files
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| Path::new(p).is_file())
+        .take(10)
+        .collect();
+    let recent_submenu = Submenu::new(app, "Open Recent", true)?;
+    if existing_recents.is_empty() {
+        let empty = MenuItem::with_id(app, "recent_empty", "No Recent Files", false, None::<&str>)?;
+        recent_submenu.append(&empty)?;
+    } else {
+        for (idx, path_str) in existing_recents {
+            let label = Path::new(path_str)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path_str.clone());
+            let item = MenuItem::with_id(app, format!("recent_{idx}"), label, true, None::<&str>)?;
+            recent_submenu.append(&item)?;
+        }
+        recent_submenu.append(&PredefinedMenuItem::separator(app)?)?;
+        let clear = MenuItem::with_id(app, "recent_clear", "Clear Menu", true, None::<&str>)?;
+        recent_submenu.append(&clear)?;
+    }
+
     let file_save = MenuItem::with_id(app, "file_save", "Save", true, Some("CmdOrCtrl+S"))?;
     let file_save_as = MenuItem::with_id(
         app,
@@ -43,6 +69,7 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &file_new,
             &file_open,
+            &recent_submenu,
             &PredefinedMenuItem::separator(app)?,
             &file_save,
             &file_save_as,

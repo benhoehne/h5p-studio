@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 2 — Native macOS Desktop UX & Multi-Window (`crates/app-tauri` + `ui/`)
-- **Active Work Package:** `WP-24` — Settings persistence and macOS polish (`24a`–`24e`)
-- **Branch:** `wp-24-settings-and-polish` (from `main` after merging `WP-23`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-24` is the final work package!).
-- **Current Point in Implementation:** `WP-23` verified, merged, and pushed. Starting `WP-24` (atomic `settings.json`, window bounds save/restore, recent files submenu, drag-and-drop `.h5p`, and draggable split-view divider).
+- **Active Phase:** Phase 2 — **COMPLETED** (v0.1 target scope reached!)
+- **Active Work Package:** `WP-24` — Settings persistence and macOS polish (`24a`–`24e`) — **COMPLETED**
+- **Branch:** `main` (all Phase 0.1, Phase 0.5 automated, Phase 1, and Phase 2 branches merged and pushed)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-01`–`WP-04`, `WP-10`–`WP-16`, `WP-20`–`WP-24`).
+- **Current Point in Implementation:** All automated work through the end of Phase 2 is implemented, verified, merged, and pushed (`44` offline workspace tests + `integration_v128` + `media_pruning` + release binary green). Ready for owner manual WKWebView QA (`WP-05` + Phase 2 interactive checks) and decision on optional items (`24f` xAPI inspector, Phase 3 Exporter, Phase 4 Bundling).
 
 ---
 
@@ -38,12 +38,12 @@
   - [x] **WP-14** Learner state resume (`D11`) — *completed, verified in app, merged & pushed*
   - [x] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — *completed, merged & pushed*
   - [x] **WP-16** Library upload and local install (`D16`, `D17`) — *completed, merged & pushed*
-- [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
+- [x] **Phase 2 — Native macOS Desktop UX & Multi-Window**
   - [x] **WP-20** Reliable dirty tracking (`D7`) — *completed, merged & pushed*
   - [x] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) — *completed, merged & pushed*
   - [x] **WP-22** Multi-window document model (`D14`, `D18`) — *completed, merged & pushed*
   - [x] **WP-23** Crash recovery — *completed, merged & pushed*
-  - [ ] **WP-24** Settings persistence and macOS polish (`24a`–`24e`) ← **IN PROGRESS**
+  - [x] **WP-24** Settings persistence and macOS polish (`24a`–`24e`) — *completed, merged & pushed* *(optional `24f` xAPI inspector deferred for owner decision)*
 - [ ] **Phase 3 — Core 1.28-Safe Exporter & CLI**
   - [ ] **WP-30** Exporter design
   - [ ] **WP-31–WP-34** HTML/SCORM export, CLI, export dialog
@@ -285,11 +285,12 @@
 
 ### Checklist
 
-- [ ] **24a Settings file:** Atomic `<app data>/settings.json` (`library_set`, `editor_width`, `editor_language`, `window_bounds`, `recent_files`); unreadable file renamed to `settings.json.bad` and defaults used; round-trip & corrupt-file tests.
-- [ ] **24b Window size and position:** Persist window bounds on close and restore on window creation/startup.
-- [ ] **24c Recent files:** Track up to 10 paths in `settings.json`, rebuild File > Open Recent submenu dropping missing paths, wire clicks to `open_path_in_app`.
-- [ ] **24d Drag and drop:** Handle Tauri 2 `WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })` to open dropped `.h5p` files through `open_path_in_app`.
-- [ ] **24e Split view divider:** Add draggable divider between editor and preview panes in CSS + TypeScript (with pointer capture and iframe pointer-events shield during drag).
+- [x] **24a Settings file:** Atomic `<app data>/settings.json` (`library_set`, `editor_width`, `editor_language`, `window_bounds`, `recent_files`, `split_ratio`); unreadable file renamed to `settings.json.bad` and defaults used; round-trip & corrupt-file tests.
+- [x] **24b Window size and position:** Persist window bounds on close and restore on window creation/startup.
+- [x] **24c Recent files:** Track up to 10 paths in `settings.json`, rebuild File > Open Recent submenu dropping missing paths, wire clicks to `open_path_in_app` + Clear Menu.
+- [x] **24d Drag and drop:** Handle Tauri 2 `WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })` to open dropped `.h5p` files through `open_path_in_app`.
+- [x] **24e Split view divider:** Add draggable divider between editor and preview panes in CSS + TypeScript (with pointer capture, iframe pointer-events shield during drag, and `splitRatio` persistence).
+- [ ] **24f xAPI inspector (optional):** Deferred for owner decision at end of Phase 2.
 
 ---
 
@@ -429,6 +430,12 @@
   - `crates/h5p-core/src/server/editor_bridge.js`: non-strict `h5p-request-content` reads `form.params`/`form.metadata` without calling `.validate()` so 30 s autosave never paints validation errors.
   - `crates/app-tauri/{Cargo.toml,src/main.rs,src/commands.rs}` & `ui/src/main.ts`: added `tauri-plugin-single-instance` (Q7), startup orphan scan + native Recover/Discard dialog (`list_recoverable`, `confirm_recover`, `recover_document`, `discard_recoverable`), and 30 s dirty autosave (`AUTOSAVE_INTERVAL_MS = 30_000`).
   - Added `crates/h5p-core/tests/crash_recovery.rs` (2 tests); all 41 workspace tests passed with zero warnings.
+  - Merged `wp-23-crash-recovery` into `main` and pushed (`1af5532`).
+- **WP-24 (`24a`–`24e`, Completed — Phase 2 / v0.1 Scope Finished!):**
+  - `crates/app-tauri/src/settings.rs`: atomic `<app data>/settings.json` with `library_set`, `editor_width`, `editor_language`, `window_bounds`, `recent_files`, and `split_ratio`; renames unreadable files to `settings.json.bad` and falls back to defaults; 3 unit tests (round-trip, broken file, recent-file dedup/cap/prune).
+  - `crates/app-tauri/src/{windows.rs,menu.rs,commands.rs,main.rs}`: restores/saves window bounds across windows (`24b`), dynamic `File > Open Recent` submenu + `Clear Menu` (`24c`), `WindowEvent::DragDrop(DragDropEvent::Drop)` handler for `.h5p` files (`24d`), and `update_settings` IPC command.
+  - `ui/{index.html,src/styles.css,src/main.ts}`: added language selector (`Auto/EN/DE/FR/ES`), persisted settings application, and draggable `#split-divider` (`24e`) with iframe pointer-event shield and persisted split ratio.
+  - Final verification: `npm --prefix ui run build` (24.72 kB JS, 2.97 kB CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test --workspace` (44 passed, 0 failed, 11 ignored), `integration_v128 --include-ignored` (3 passed), `media_pruning --include-ignored` (3 passed), and `cargo build --release -p h5p-studio-app` (14 MB binary) all green.
 
 ---
 

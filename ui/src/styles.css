@@ -155,11 +155,34 @@ body {
 }
 
 .workspace.mode-split .pane-editor {
-  flex: 1;
-  border-right: 1px solid var(--border);
+  flex: 0 0 var(--split-left, 50%);
 }
 .workspace.mode-split .pane-preview {
-  flex: 1;
+  flex: 1 1 0;
+}
+
+.split-divider {
+  display: none;
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  transition: background 0.12s;
+}
+
+.workspace.mode-split .split-divider {
+  display: block;
+}
+
+.split-divider:hover,
+.workspace.dragging .split-divider {
+  background: var(--accent);
+}
+
+.workspace.dragging iframe {
+  pointer-events: none;
 }
 
 .preview-bar {

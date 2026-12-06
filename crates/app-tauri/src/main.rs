@@ -2,15 +2,17 @@
 
 mod commands;
 mod menu;
+mod settings;
 mod windows;
 
 use commands::StudioState;
-use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
+use h5p_core::{CoreAssetManifest, H5pAssetPaths, WorkspaceManager};
+use settings::AppSettings;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -38,9 +40,10 @@ fn main() {
                 }
             } else {
                 let h = app.clone();
+                let lib_set = app.state::<StudioState>().current_library_set();
                 tauri::async_runtime::spawn(async move {
                     for p in paths {
-                        let _ = commands::open_path_in_app(&h, None, p, LibrarySet::V128).await;
+                        let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
                     }
                 });
             }
@@ -57,6 +60,20 @@ fn main() {
                 .as_ref()
                 .map(|d| d.join("workspaces"))
                 .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-workspaces"));
+            let settings_path = app_data_dir
+                .as_ref()
+                .map(|d| d.join("settings.json"))
+                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-settings.json"));
+
+            let mut loaded_settings = AppSettings::load_or_default(&settings_path);
+            let recents = loaded_settings.prune_missing_recents();
+            let saved_bounds = loaded_settings.window_bounds.clone();
+
+            if let (Some(main_win), Some(bounds)) =
+                (app.get_webview_window("main"), saved_bounds.as_ref())
+            {
+                windows::apply_window_bounds(&main_win, bounds);
+            }
 
             let asset_paths = H5pAssetPaths::discover(&extra_paths, user_libs)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
@@ -94,9 +111,11 @@ fn main() {
                 quitting: AtomicBool::new(false),
                 recoverable: Mutex::new(recoverable),
                 recovery_offered: AtomicBool::new(false),
+                settings_path,
+                settings: Mutex::new(loaded_settings),
             });
 
-            let app_menu = menu::build_menu(app.handle())?;
+            let app_menu = menu::build_menu(app.handle(), &recents)?;
             app.set_menu(app_menu)?;
             app.on_menu_event(|handle, event| {
                 let id = event.id().as_ref();
@@ -115,7 +134,8 @@ fn main() {
                     "file_new" => {
                         let state = handle.state::<StudioState>();
                         let label = state.next_window_label();
-                        let _ = windows::spawn_document_window(handle, &label);
+                        let bounds = state.saved_window_bounds();
+                        let _ = windows::spawn_document_window(handle, &label, bounds.as_ref());
                     }
                     "file_open" => {
                         let h = handle.clone();
@@ -123,6 +143,37 @@ fn main() {
                         tauri::async_runtime::spawn(async move {
                             let _ = commands::open_file_dialog_from_menu(h, focused).await;
                         });
+                    }
+                    "recent_clear" => {
+                        let state = handle.state::<StudioState>();
+                        state.clear_recent_files(handle);
+                    }
+                    other if other.starts_with("recent_") => {
+                        if let Ok(idx) = other["recent_".len()..].parse::<usize>() {
+                            let state = handle.state::<StudioState>();
+                            let maybe_path = state
+                                .settings
+                                .lock()
+                                .unwrap()
+                                .recent_files
+                                .get(idx)
+                                .cloned();
+                            if let Some(path_str) = maybe_path {
+                                let h = handle.clone();
+                                let asking =
+                                    windows::focused_window(handle).map(|w| w.label().to_string());
+                                let lib_set = state.current_library_set();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = commands::open_path_in_app(
+                                        &h,
+                                        asking.as_deref(),
+                                        PathBuf::from(path_str),
+                                        lib_set,
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
                     }
                     _ => {
                         if let Some(win) = windows::focused_window(handle) {
@@ -133,9 +184,12 @@ fn main() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<StudioState>();
+                if let Some(win) = window.app_handle().get_webview_window(window.label()) {
+                    state.save_window_bounds_from(&win);
+                }
                 let label = window.label();
                 let already_closing = state.closing_windows.lock().unwrap().contains(label);
                 let has_session = state.window_sessions.lock().unwrap().contains_key(label);
@@ -144,6 +198,29 @@ fn main() {
                     let _ = window.emit("close-requested", ());
                 }
             }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                let h5p_paths: Vec<PathBuf> = paths
+                    .iter()
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("h5p"))
+                            && p.is_file()
+                    })
+                    .cloned()
+                    .collect();
+                if !h5p_paths.is_empty() {
+                    let h = window.app_handle().clone();
+                    let asking = window.label().to_string();
+                    let lib_set = window.state::<StudioState>().current_library_set();
+                    tauri::async_runtime::spawn(async move {
+                        for p in h5p_paths {
+                            let _ = commands::open_path_in_app(&h, Some(&asking), p, lib_set).await;
+                        }
+                    });
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap_app,
@@ -162,6 +239,7 @@ fn main() {
             commands::confirm_recover,
             commands::recover_document,
             commands::discard_recoverable,
+            commands::update_settings,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");
@@ -194,9 +272,10 @@ fn main() {
                 }
             } else {
                 let h = handle.clone();
+                let lib_set = state.current_library_set();
                 tauri::async_runtime::spawn(async move {
                     for p in paths {
-                        let _ = commands::open_path_in_app(&h, None, p, LibrarySet::V128).await;
+                        let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
                     }
                 });
             }

@@ -22,6 +22,16 @@
       </div>
 
       <div class="group">
+        <label class="select-wrap" title="Editor language">
+          <span>Lang</span>
+          <select id="sel-lang">
+            <option value="auto" selected>Auto</option>
+            <option value="en">EN</option>
+            <option value="de">DE</option>
+            <option value="fr">FR</option>
+            <option value="es">ES</option>
+          </select>
+        </label>
         <label class="select-wrap" title="Editor canvas max width">
           <span>Width</span>
           <select id="sel-width">
@@ -41,10 +51,17 @@
     </header>
 
     <main id="workspace" class="workspace mode-edit">
-      <section class="pane pane-editor">
+      <section id="pane-editor" class="pane pane-editor">
         <iframe id="frame-editor" title="H5P Editor"></iframe>
       </section>
-      <section class="pane pane-preview">
+      <div
+        id="split-divider"
+        class="split-divider"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize editor and preview"
+      ></div>
+      <section id="pane-preview" class="pane pane-preview">
         <div class="preview-bar">
           <span>Live Preview (Core 1.28)</span>
           <div class="preview-actions">
