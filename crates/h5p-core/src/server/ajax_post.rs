@@ -1,0 +1,254 @@
+use crate::libraries::LibraryStore;
+use crate::server::ajax::AjaxQuery;
+use crate::server::AppState;
+use crate::types::LibraryId;
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Multipart, Path as AxumPath, Query, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use percent_encoding::percent_decode_str;
+use serde_json::{json, Map, Value};
+use std::fs;
+use uuid::Uuid;
+
+pub async fn handle_post_ajax(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(q): Query<AjaxQuery>,
+    req: Request,
+) -> Response {
+    let Ok(session_arc) = state.workspace.get_session(&session_id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "Session not found"}))).into_response();
+    };
+    let action = q.action.as_deref().unwrap_or("");
+    let view = {
+        let s = session_arc.read();
+        state
+            .workspace
+            .libraries
+            .merged_view(s.library_set, Some(&s.embedded_libraries))
+    };
+
+    match action {
+        "files" => handle_file_upload(&session_arc, req).await,
+        "libraries" => {
+            let libs = extract_library_list(req).await;
+            let mut out = Vec::new();
+            for uber in libs {
+                if let Some(id) = LibraryId::parse(&uber) {
+                    if let Some(lib) = LibraryStore::resolve(&view, &id) {
+                        out.push(json!({
+                            "uberName": lib.id.ubername(),
+                            "name": lib.id.machine_name,
+                            "majorVersion": lib.id.major_version,
+                            "minorVersion": lib.id.minor_version,
+                            "title": lib.meta.title,
+                            "runnable": lib.meta.runnable,
+                            "restricted": false,
+                            "tutorialUrl": "",
+                            "metadataSettings": lib.meta.metadata_settings
+                        }));
+                    }
+                }
+            }
+            Json(Value::Array(out)).into_response()
+        }
+        "translations" => {
+            let lang = q.language.as_deref().unwrap_or("en");
+            let libs = extract_library_list(req).await;
+            let mut data = Map::new();
+            for uber in libs {
+                if let Some(id) = LibraryId::parse(&uber) {
+                    if let Some(lib) = LibraryStore::resolve(&view, &id) {
+                        if let Some(raw) = lib.read_language_raw(lang) {
+                            data.insert(uber, Value::String(raw));
+                        }
+                    }
+                }
+            }
+            Json(json!({ "success": true, "data": data })).into_response()
+        }
+        "filter" => {
+            let body_bytes = axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let raw = String::from_utf8_lossy(&body_bytes);
+            let parsed = parse_form_pairs(&raw)
+                .into_iter()
+                .find(|(k, _)| k == "libraryParameters")
+                .and_then(|(_, v)| serde_json::from_str::<Value>(&v).ok())
+                .unwrap_or_else(|| json!({}));
+            Json(json!({ "success": true, "data": parsed })).into_response()
+        }
+        "set-finished" => Json(json!({ "success": true })).into_response(),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("Unsupported POST action: {action}")})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_file_upload(
+    session_arc: &std::sync::Arc<parking_lot::RwLock<crate::session::DocumentSession>>,
+    req: Request,
+) -> Response {
+    let Ok(mut multipart) = Multipart::from_request(req, &()).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid multipart upload"})),
+        )
+            .into_response();
+    };
+
+    let mut file_bytes: Option<Bytes> = None;
+    let mut file_name = String::from("upload.bin");
+    let mut content_type = String::from("application/octet-stream");
+    let mut field_type = String::from("file");
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" {
+            if let Some(fnm) = field.file_name() {
+                file_name = fnm.to_string();
+            }
+            if let Some(ct) = field.content_type() {
+                content_type = ct.to_string();
+            }
+            if let Ok(bytes) = field.bytes().await {
+                file_bytes = Some(bytes);
+            }
+        } else if name == "field" {
+            if let Ok(txt) = field.text().await {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    if let Some(t) = v.get("type").and_then(|s| s.as_str()) {
+                        field_type = t.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(bytes) = file_bytes else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "No file uploaded"})))
+            .into_response();
+    };
+
+    let ext = std::path::Path::new(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_else(|| "bin".into());
+
+    let mime = if content_type == "application/octet-stream" {
+        mime_guess::from_ext(&ext).first_or_octet_stream().to_string()
+    } else {
+        content_type
+    };
+
+    let subdir = if mime.starts_with("image/") || field_type == "image" {
+        "images"
+    } else if mime.starts_with("video/") || field_type == "video" {
+        "videos"
+    } else if mime.starts_with("audio/") || field_type == "audio" {
+        "audios"
+    } else {
+        "files"
+    };
+
+    let unique = format!("{}-{}.{ext}", field_type, Uuid::new_v4().simple());
+    let rel_path = format!("{subdir}/{unique}");
+    let tmp_dir = session_arc.read().tmp_dir();
+    let dst = tmp_dir.join(&rel_path);
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(e) = fs::write(&dst, &bytes) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()})))
+            .into_response();
+    }
+
+    let mut resp = Map::new();
+    resp.insert("path".into(), Value::String(format!("{rel_path}#tmp")));
+    resp.insert("mime".into(), Value::String(mime));
+    if let Ok(dim) = imagesize::blob_size(&bytes) {
+        resp.insert("width".into(), json!(dim.width));
+        resp.insert("height".into(), json!(dim.height));
+    }
+    Json(Value::Object(resp)).into_response()
+}
+
+pub async fn get_user_data(
+    State(state): State<AppState>,
+    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(String, String, String, String)>,
+) -> Response {
+    let Ok(arc) = state.workspace.get_session(&session_id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"success": false}))).into_response();
+    };
+    let key = format!("{content_id}:{data_type}:{sub_id}");
+    let data = arc.read().user_data.get(&key).cloned();
+    Json(json!({ "success": true, "data": data.unwrap_or_else(|| "false".into()) })).into_response()
+}
+
+pub async fn set_user_data(
+    State(state): State<AppState>,
+    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(String, String, String, String)>,
+    body: Bytes,
+) -> Response {
+    let Ok(arc) = state.workspace.get_session(&session_id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"success": false}))).into_response();
+    };
+    let raw = String::from_utf8_lossy(&body);
+    let data = parse_form_pairs(&raw)
+        .into_iter()
+        .find(|(k, _)| k == "data")
+        .map(|(_, v)| v)
+        .unwrap_or_default();
+    let key = format!("{content_id}:{data_type}:{sub_id}");
+    arc.write().user_data.insert(key, data);
+    Json(json!({ "success": true })).into_response()
+}
+
+pub async fn reset_user_data(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Response {
+    if let Ok(arc) = state.workspace.get_session(&session_id) {
+        arc.write().user_data.clear();
+    }
+    Json(json!({ "success": true })).into_response()
+}
+
+async fn extract_library_list(req: Request) -> Vec<String> {
+    let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    let raw = String::from_utf8_lossy(&bytes);
+    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+        if let Some(arr) = val.get("libraries").and_then(|v| v.as_array()) {
+            return arr
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    parse_form_pairs(&raw)
+        .into_iter()
+        .filter(|(k, _)| k == "libraries[]" || k == "libraries")
+        .map(|(_, v)| v)
+        .collect()
+}
+
+fn parse_form_pairs(raw: &str) -> Vec<(String, String)> {
+    raw.split('&')
+        .filter(|s| !s.is_empty())
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            let dk = percent_decode_str(&k.replace('+', " ")).decode_utf8_lossy().into_owned();
+            let dv = percent_decode_str(&v.replace('+', " ")).decode_utf8_lossy().into_owned();
+            Some((dk, dv))
+        })
+        .collect()
+}
+

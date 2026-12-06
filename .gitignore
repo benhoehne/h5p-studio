@@ -1,0 +1,17 @@
+# Rust
+/target
+
+# Node / UI
+ui/node_modules
+ui/dist
+
+# Bundled H5P assets (populated by scripts / external repos)
+assets/h5p/core
+assets/h5p/editor
+assets/h5p/libraries
+assets/h5p/libraries-v128
+
+# OS / Editor
+.DS_Store
+*.swp
+.idea

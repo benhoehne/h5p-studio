@@ -1,0 +1,307 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+
+type LibrarySet = 'v128' | 'classic';
+type ViewMode = 'edit' | 'preview' | 'split';
+
+interface DocumentSummary {
+  sessionId: string;
+  title: string;
+  mainLibrary: string | null;
+  sourcePath: string | null;
+  librarySet: LibrarySet;
+  dirty: boolean;
+  libraryCount: number;
+  hasV128: boolean;
+}
+
+interface BootstrapResponse {
+  serverUrl: string;
+  document: DocumentSummary;
+}
+
+interface SavePayload {
+  mainLibrary: string;
+  params: unknown;
+  metadata: unknown;
+}
+
+let serverUrl = '';
+let currentDoc: DocumentSummary | null = null;
+let viewMode: ViewMode = 'edit';
+let reqCounter = 0;
+
+const pendingRequests = new Map<
+  number,
+  { resolve: (p: SavePayload) => void; reject: (e: Error) => void }
+>();
+
+const $workspace = document.getElementById('workspace') as HTMLElement;
+const $frameEditor = document.getElementById('frame-editor') as HTMLIFrameElement;
+const $framePreview = document.getElementById('frame-preview') as HTMLIFrameElement;
+const $statusFile = document.getElementById('status-file') as HTMLElement;
+const $statusMsg = document.getElementById('status-msg') as HTMLElement;
+const $statusMeta = document.getElementById('status-meta') as HTMLElement;
+const $selWidth = document.getElementById('sel-width') as HTMLSelectElement;
+const $selLibset = document.getElementById('sel-libset') as HTMLSelectElement;
+
+function setStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
+  $statusMsg.textContent = msg;
+  $statusMsg.className = `status-msg ${kind}`.trim();
+}
+
+async function updateChrome() {
+  if (!currentDoc) return;
+  const dot = currentDoc.dirty ? '● ' : '';
+  const name = currentDoc.sourcePath
+    ? currentDoc.sourcePath.split('/').pop() ?? currentDoc.title
+    : currentDoc.title || 'Untitled H5P';
+  $statusFile.textContent = `${dot}${currentDoc.sourcePath ?? name}`;
+  $statusMeta.textContent = `${currentDoc.mainLibrary ?? 'New content'} · ${currentDoc.librarySet} (${currentDoc.libraryCount} libs)`;
+  $selLibset.value = currentDoc.librarySet;
+  try {
+    await getCurrentWindow().setTitle(`${dot}${name} — H5P Studio`);
+  } catch {
+    // Ignore outside Tauri window
+  }
+}
+
+function loadSessionFrames(doc: DocumentSummary) {
+  currentDoc = doc;
+  const bust = Date.now();
+  $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}`;
+  if (viewMode !== 'edit') {
+    $framePreview.src = `${serverUrl}/view/player/${doc.sessionId}?t=${bust}`;
+  } else {
+    $framePreview.src = 'about:blank';
+  }
+  void updateChrome();
+}
+
+function requestEditorContent(strict: boolean): Promise<SavePayload> {
+  return new Promise((resolve, reject) => {
+    const win = $frameEditor.contentWindow;
+    if (!win) {
+      reject(new Error('Editor frame not ready'));
+      return;
+    }
+    const requestId = ++reqCounter;
+    const timer = window.setTimeout(() => {
+      pendingRequests.delete(requestId);
+      reject(new Error('Timed out waiting for H5P Editor response'));
+    }, 10000);
+
+    pendingRequests.set(requestId, {
+      resolve: (payload) => {
+        window.clearTimeout(timer);
+        resolve(payload);
+      },
+      reject: (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    });
+    win.postMessage({ type: 'h5p-request-content', requestId, strict }, '*');
+  });
+}
+
+async function syncAndRefreshPreview() {
+  if (!currentDoc) return;
+  try {
+    const payload = await requestEditorContent(false);
+    currentDoc = await invoke<DocumentSummary>('apply_preview_state', {
+      sessionId: currentDoc.sessionId,
+      payload,
+    });
+    void updateChrome();
+  } catch {
+    // Fall back to existing state if editor has no selection yet
+  }
+  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
+}
+
+async function setViewMode(mode: ViewMode) {
+  viewMode = mode;
+  $workspace.className = `workspace mode-${mode}`;
+  document.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+
+async function doNew() {
+  if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and start a new H5P?')) {
+    return;
+  }
+  const libSet = ($selLibset.value as LibrarySet) || 'v128';
+  const doc = await invoke<DocumentSummary>('new_document', {
+    librarySet: libSet,
+    previousSessionId: currentDoc?.sessionId ?? null,
+  });
+  setStatus('Created new H5P document');
+  loadSessionFrames(doc);
+}
+
+async function doOpenDialog() {
+  if (currentDoc?.dirty && !window.confirm('Discard unsaved changes and open another file?')) {
+    return;
+  }
+  const libSet = ($selLibset.value as LibrarySet) || 'v128';
+  const t0 = performance.now();
+  const doc = await invoke<DocumentSummary | null>('open_document_dialog', {
+    librarySet: libSet,
+    previousSessionId: currentDoc?.sessionId ?? null,
+  });
+  if (doc) {
+    setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
+    loadSessionFrames(doc);
+  }
+}
+
+async function doOpenPath(path: string) {
+  const libSet = ($selLibset.value as LibrarySet) || 'v128';
+  const t0 = performance.now();
+  const doc = await invoke<DocumentSummary>('open_document', {
+    path,
+    librarySet: libSet,
+    previousSessionId: currentDoc?.sessionId ?? null,
+  });
+  setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
+  loadSessionFrames(doc);
+}
+
+async function doSave(forceSaveAs = false) {
+  if (!currentDoc) return;
+  try {
+    setStatus('Saving…');
+    const payload = await requestEditorContent(true);
+    const t0 = performance.now();
+    let saved: DocumentSummary | null;
+    if (forceSaveAs || !currentDoc.sourcePath) {
+      const title =
+        (payload.metadata as { title?: string } | null)?.title || currentDoc.title || 'untitled';
+      saved = await invoke<DocumentSummary | null>('save_document_as_dialog', {
+        sessionId: currentDoc.sessionId,
+        payload,
+        suggestedName: title,
+      });
+    } else {
+      saved = await invoke<DocumentSummary>('save_document', {
+        sessionId: currentDoc.sessionId,
+        payload,
+      });
+    }
+    if (saved) {
+      currentDoc = saved;
+      void updateChrome();
+      setStatus(`Saved atomically in ${Math.round(performance.now() - t0)} ms`, 'ok');
+    } else {
+      setStatus('Save canceled');
+    }
+  } catch (err) {
+    setStatus(`Save failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+  }
+}
+
+window.addEventListener('message', (ev) => {
+  const msg = ev.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'h5p-editor-ready') {
+    $frameEditor.contentWindow?.postMessage(
+      { type: 'h5p-set-width', width: $selWidth.value },
+      '*'
+    );
+    return;
+  }
+  if (msg.type === 'h5p-editor-dirty' && currentDoc && !currentDoc.dirty) {
+    currentDoc.dirty = true;
+    void invoke('set_dirty', { sessionId: currentDoc.sessionId, dirty: true });
+    void updateChrome();
+    return;
+  }
+  if (msg.type === 'h5p-content-response') {
+    const waiter = pendingRequests.get(msg.requestId);
+    if (!waiter) return;
+    pendingRequests.delete(msg.requestId);
+    if (msg.ok) {
+      waiter.resolve({
+        mainLibrary: msg.mainLibrary,
+        params: msg.params,
+        metadata: msg.metadata,
+      });
+    } else {
+      waiter.reject(new Error(msg.error || 'Could not extract editor content'));
+    }
+  }
+});
+
+async function init() {
+  document.getElementById('btn-new')?.addEventListener('click', () => void doNew());
+  document.getElementById('btn-open')?.addEventListener('click', () => void doOpenDialog());
+  document.getElementById('btn-save')?.addEventListener('click', () => void doSave(false));
+  document.getElementById('btn-save-as')?.addEventListener('click', () => void doSave(true));
+  document
+    .getElementById('btn-refresh-preview')
+    ?.addEventListener('click', () => void syncAndRefreshPreview());
+  document.getElementById('btn-reset-state')?.addEventListener('click', async () => {
+    if (!currentDoc) return;
+    await fetch(`${serverUrl}/h5p/content-user-data/${currentDoc.sessionId}`, { method: 'DELETE' });
+    $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
+    setStatus('Learner state reset');
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.mode as ViewMode | undefined;
+      if (m) void setViewMode(m);
+    });
+  });
+
+  $selWidth.addEventListener('change', () => {
+    $frameEditor.contentWindow?.postMessage(
+      { type: 'h5p-set-width', width: $selWidth.value },
+      '*'
+    );
+  });
+
+  $selLibset.addEventListener('change', async () => {
+    if (!currentDoc) return;
+    const nextSet = $selLibset.value as LibrarySet;
+    currentDoc = await invoke<DocumentSummary>('switch_library_set', {
+      sessionId: currentDoc.sessionId,
+      librarySet: nextSet,
+    });
+    setStatus(`Switched library layer to ${nextSet} (0 ms, zero-copy)`, 'ok');
+    loadSessionFrames(currentDoc);
+  });
+
+  await listen<string>('menu-action', (event) => {
+    switch (event.payload) {
+      case 'file_new': void doNew(); break;
+      case 'file_open': void doOpenDialog(); break;
+      case 'file_save': void doSave(false); break;
+      case 'file_save_as': void doSave(true); break;
+      case 'view_edit': void setViewMode('edit'); break;
+      case 'view_preview': void setViewMode('preview'); break;
+      case 'view_split': void setViewMode('split'); break;
+    }
+  });
+
+  await listen<string>('open-file-path', (event) => {
+    if (event.payload) void doOpenPath(event.payload);
+  });
+
+  const t0 = performance.now();
+  const boot = await invoke<BootstrapResponse>('bootstrap_app');
+  serverUrl = boot.serverUrl;
+  setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
+  loadSessionFrames(boot.document);
+}
+
+void init().catch((err) => {
+  setStatus(`Init error: ${err instanceof Error ? err.message : String(err)}`, 'err');
+});
+
+  });
+  if (mode === 'preview' || mode === 'split') {
+    await syncAndRefreshPreview();
+  }
+}

@@ -1,0 +1,254 @@
+use crate::error::{H5pError, Result};
+use crate::manifest::H5pAssetPaths;
+use crate::types::{LibraryId, LibraryJson, LibrarySet};
+use rayon::prelude::*;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct InstalledLibrary {
+    pub id: LibraryId,
+    pub meta: LibraryJson,
+    pub dir: PathBuf,
+}
+
+/// Zero-copy layered library index keyed by `(machineName, major, minor)`.
+/// Supports multiple versions of the same library side by side and switches
+/// instantaneously between `v128` and `classic` without copying files.
+#[derive(Debug, Clone)]
+pub struct LibraryStore {
+    classic: HashMap<LibraryId, InstalledLibrary>,
+    v128_overlay: HashMap<LibraryId, InstalledLibrary>,
+    user_overlay: HashMap<LibraryId, InstalledLibrary>,
+}
+
+impl LibraryStore {
+    pub fn scan(paths: &H5pAssetPaths) -> Result<Self> {
+        let classic = scan_dir(&paths.classic_libraries_dir)?;
+        let v128_overlay = match &paths.v128_libraries_dir {
+            Some(dir) if dir.is_dir() => scan_dir(dir)?,
+            _ => HashMap::new(),
+        };
+        let user_overlay = match &paths.user_libraries_dir {
+            Some(dir) if dir.is_dir() => scan_dir(dir)?,
+            _ => HashMap::new(),
+        };
+        Ok(Self {
+            classic,
+            v128_overlay,
+            user_overlay,
+        })
+    }
+
+    pub fn has_v128_overlay(&self) -> bool {
+        !self.v128_overlay.is_empty()
+    }
+
+    pub fn count(&self, set: LibrarySet) -> usize {
+        self.merged_view(set, None).len()
+    }
+
+    pub fn merged_view(
+        &self,
+        set: LibrarySet,
+        session_libs: Option<&HashMap<LibraryId, InstalledLibrary>>,
+    ) -> HashMap<LibraryId, InstalledLibrary> {
+        let mut out = HashMap::new();
+        if let Some(local) = session_libs {
+            for (k, v) in local {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in &self.classic {
+            out.insert(k.clone(), v.clone());
+        }
+        if set == LibrarySet::V128 {
+            for (k, v) in &self.v128_overlay {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in &self.user_overlay {
+            out.insert(k.clone(), v.clone());
+        }
+        out
+    }
+
+    pub fn resolve<'a>(
+        view: &'a HashMap<LibraryId, InstalledLibrary>,
+        id: &LibraryId,
+    ) -> Option<&'a InstalledLibrary> {
+        if let Some(exact) = view.get(id) {
+            return Some(exact);
+        }
+        view.values()
+            .filter(|lib| {
+                lib.id.machine_name == id.machine_name && lib.id.major_version == id.major_version
+            })
+            .max_by_key(|lib| (lib.id.minor_version, lib.meta.patch_version))
+    }
+
+    pub fn latest_by_machine<'a>(
+        view: &'a HashMap<LibraryId, InstalledLibrary>,
+    ) -> Vec<&'a InstalledLibrary> {
+        let mut best: HashMap<&str, &InstalledLibrary> = HashMap::new();
+        for lib in view.values() {
+            let key = lib.id.machine_name.as_str();
+            let replace = match best.get(key) {
+                None => true,
+                Some(cur) => {
+                    (lib.id.major_version, lib.id.minor_version, lib.meta.patch_version)
+                        > (cur.id.major_version, cur.id.minor_version, cur.meta.patch_version)
+                }
+            };
+            if replace {
+                best.insert(key, lib);
+            }
+        }
+        let mut list: Vec<&InstalledLibrary> = best.into_values().collect();
+        list.sort_by(|a, b| a.meta.title.to_lowercase().cmp(&b.meta.title.to_lowercase()));
+        list
+    }
+
+    pub fn collect_dependencies(
+        view: &HashMap<LibraryId, InstalledLibrary>,
+        roots: &[LibraryId],
+        include_editor: bool,
+        include_dynamic: bool,
+    ) -> Vec<InstalledLibrary> {
+        let mut visited = HashSet::new();
+        let mut ordered = Vec::new();
+        for root in roots {
+            visit_deps(
+                view,
+                root,
+                include_editor,
+                include_dynamic,
+                &mut visited,
+                &mut ordered,
+            );
+        }
+        ordered
+    }
+}
+
+fn visit_deps(
+    view: &HashMap<LibraryId, InstalledLibrary>,
+    id: &LibraryId,
+    include_editor: bool,
+    include_dynamic: bool,
+    visited: &mut HashSet<LibraryId>,
+    ordered: &mut Vec<InstalledLibrary>,
+) {
+    let Some(lib) = LibraryStore::resolve(view, id) else {
+        return;
+    };
+    if !visited.insert(lib.id.clone()) {
+        return;
+    }
+    for dep in &lib.meta.preloaded_dependencies {
+        visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+    }
+    if include_editor {
+        for dep in &lib.meta.editor_dependencies {
+            visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+        }
+    }
+    if include_dynamic {
+        for dep in &lib.meta.dynamic_dependencies {
+            visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+        }
+    }
+    ordered.push(lib.clone());
+}
+
+/// Scans a single directory of `<machineName>-<major>.<minor>/library.json` folders in parallel.
+pub fn scan_dir(root: &Path) -> Result<HashMap<LibraryId, InstalledLibrary>> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(root)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+
+    let loaded: Vec<InstalledLibrary> = entries
+        .par_iter()
+        .filter_map(|dir| {
+            let lib_json = dir.join("library.json");
+            let text = std::fs::read_to_string(&lib_json).ok()?;
+            let meta: LibraryJson = serde_json::from_str(&text).ok()?;
+            let id = meta.id();
+            Some(InstalledLibrary {
+                id,
+                meta,
+                dir: dir.clone(),
+            })
+        })
+        .collect();
+
+    let mut map = HashMap::with_capacity(loaded.len());
+    for lib in loaded {
+        map.insert(lib.id.clone(), lib);
+    }
+    Ok(map)
+}
+
+impl InstalledLibrary {
+    pub fn read_semantics(&self) -> Result<Value> {
+        let path = self.dir.join("semantics.json");
+        if !path.is_file() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn read_language_raw(&self, lang: &str) -> Option<String> {
+        let lang_dir = self.dir.join("language");
+        let candidate = lang_dir.join(format!("{lang}.json"));
+        if candidate.is_file() {
+            return std::fs::read_to_string(candidate).ok();
+        }
+        if let Some((base, _)) = lang.split_once('-') {
+            let base_file = lang_dir.join(format!("{base}.json"));
+            if base_file.is_file() {
+                return std::fs::read_to_string(base_file).ok();
+            }
+        }
+        None
+    }
+
+    pub fn list_languages(&self) -> Vec<String> {
+        let lang_dir = self.dir.join("language");
+        let Ok(rd) = std::fs::read_dir(lang_dir) else {
+            return Vec::new();
+        };
+        let mut langs: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.strip_suffix(".json").map(|s| s.to_string())
+            })
+            .collect();
+        langs.sort();
+        langs
+    }
+
+    pub fn has_file(&self, rel: &str) -> bool {
+        self.dir.join(rel).is_file()
+    }
+
+    pub fn safe_file_path(&self, rel: &str) -> Result<PathBuf> {
+        let clean = rel.trim_start_matches('/');
+        if clean.contains("..") {
+            return Err(H5pError::UnsafeArchivePath(PathBuf::from(rel)));
+        }
+        let full = self.dir.join(clean);
+        if full.is_file() {
+            Ok(full)
+        } else {
+            Err(H5pError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Library file not found: {}/{}", self.id, clean),
+            )))
+        }
+    }
+}

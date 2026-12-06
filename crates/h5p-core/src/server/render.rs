@@ -1,0 +1,272 @@
+use crate::defaults::{
+    default_client_l10n, default_copyright_semantics, default_metadata_semantics,
+};
+use crate::libraries::LibraryStore;
+use crate::package::find_libraries_in_params;
+use crate::server::AppState;
+use crate::types::LibraryId;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashSet;
+
+#[derive(Debug, Deserialize, Default)]
+pub struct RenderQuery {
+    pub lang: Option<String>,
+}
+
+fn escape_json_for_script(raw: &str) -> String {
+    raw.replace("</", "<\\/")
+}
+
+pub async fn render_player(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Response {
+    let Ok(session_arc) = state.workspace.get_session(&session_id) else {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    };
+    let manifest = &state.workspace.manifest;
+    let ver = &manifest.h5p_version;
+
+    let (h5p_json, content_json, view) = {
+        let s = session_arc.read();
+        let view = state
+            .workspace
+            .libraries
+            .merged_view(s.library_set, Some(&s.embedded_libraries));
+        (s.h5p_json.clone(), s.content_json.clone(), view)
+    };
+
+    let Some(main_id) = h5p_json.main_library_id() else {
+        return Html(
+            "<!doctype html><html><body style='font-family:-apple-system,sans-serif;padding:2rem;color:#666'>\
+            <p>Select a content type in the Editor to preview it here.</p></body></html>"
+                .to_string(),
+        )
+        .into_response();
+    };
+
+    let mut roots: HashSet<LibraryId> = h5p_json
+        .preloaded_dependencies
+        .iter()
+        .map(|d| d.id())
+        .collect();
+    find_libraries_in_params(&content_json, &mut roots);
+    let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
+    root_vec.push(main_id.clone());
+
+    let ordered_libs = LibraryStore::collect_dependencies(&view, &root_vec, false, false);
+    let main_lib_meta = LibraryStore::resolve(&view, &main_id);
+    let resolved_main_id = main_lib_meta
+        .map(|l| l.id.clone())
+        .unwrap_or_else(|| main_id.clone());
+    let supports_fullscreen = main_lib_meta
+        .map(|l| l.meta.supports_fullscreen())
+        .unwrap_or(false);
+
+    let core_styles: Vec<String> = manifest
+        .core_styles
+        .iter()
+        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .collect();
+    let core_scripts: Vec<String> = manifest
+        .player_core_scripts
+        .iter()
+        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .collect();
+
+    let mut content_styles = Vec::new();
+    let mut content_scripts = Vec::new();
+    for lib in &ordered_libs {
+        let dir = lib.id.folder_name();
+        let lv = format!("{}.{}.{}", lib.id.major_version, lib.id.minor_version, lib.meta.patch_version);
+        for css in &lib.meta.preloaded_css {
+            let url = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", css.path);
+            if !content_styles.contains(&url) { content_styles.push(url); }
+        }
+        for js in &lib.meta.preloaded_js {
+            let url = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", js.path);
+            if !content_scripts.contains(&url) { content_scripts.push(url); }
+        }
+    }
+
+    let content_key = format!("cid-{session_id}");
+    let integration = json!({
+        "url": "/h5p",
+        "urlLibraries": format!("/h5p/libraries/{session_id}"),
+        "postUserStatistics": false,
+        "saveFreq": 10,
+        "hubIsEnabled": true,
+        "fullscreenDisabled": 0,
+        "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+        "ajax": {
+            "contentUserData": format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId"),
+            "setFinished": format!("/h5p/ajax/{session_id}?action=set-finished")
+        },
+        "core": { "styles": core_styles, "scripts": core_scripts },
+        "l10n": { "H5P": default_client_l10n() },
+        "contents": {
+            content_key: {
+                "library": resolved_main_id.ubername(),
+                "jsonContent": serde_json::to_string(&content_json).unwrap_or_else(|_| "{}".into()),
+                "fullScreen": if supports_fullscreen { "1" } else { "0" },
+                "contentUrl": format!("/h5p/content/{session_id}"),
+                "url": format!("http://h5p-studio.local/content/{session_id}"),
+                "styles": content_styles,
+                "scripts": content_scripts,
+                "metadata": h5p_json.to_editor_metadata(),
+                "contentUserData": [{ "state": "{}" }],
+                "displayOptions": {
+                    "frame": true, "export": false, "embed": false,
+                    "copyright": true, "icon": false, "copy": false
+                }
+            }
+        }
+    });
+
+    let all_styles: Vec<String> = core_styles.into_iter().chain(content_styles).collect();
+    let all_scripts: Vec<String> = core_scripts.into_iter().chain(content_scripts).collect();
+    let style_tags = all_styles.iter().map(|u| format!(r#"<link rel="stylesheet" href="{u}">"#)).collect::<Vec<_>>().join("\n");
+    let script_tags = all_scripts.iter().map(|u| format!(r#"<script src="{u}"></script>"#)).collect::<Vec<_>>().join("\n");
+    let integration_json = escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
+
+    Html(format!(
+        "<!doctype html><html class=\"h5p-iframe\" lang=\"en\"><head><meta charset=\"utf-8\">\
+        {style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
+        <script>window.H5PIntegration={integration_json};</script>{script_tags}</head>\
+        <body><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></body></html>"
+    ))
+    .into_response()
+}
+
+const EDITOR_BRIDGE_JS: &str = include_str!("editor_bridge.js");
+
+pub async fn render_editor(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(q): Query<RenderQuery>,
+) -> Response {
+    let Ok(session_arc) = state.workspace.get_session(&session_id) else {
+        return (StatusCode::NOT_FOUND, "Session not found").into_response();
+    };
+    let manifest = &state.workspace.manifest;
+    let ver = &manifest.h5p_version;
+    let lang = q.lang.unwrap_or_else(|| "en".to_string());
+
+    let (h5p_json, content_json) = {
+        let s = session_arc.read();
+        (s.h5p_json.clone(), s.content_json.clone())
+    };
+
+    let initial_library = h5p_json
+        .main_library_id()
+        .map(|id| id.ubername())
+        .unwrap_or_default();
+    let initial_params_obj = json!({
+        "params": content_json,
+        "metadata": h5p_json.to_editor_metadata()
+    });
+
+    let mut iframe_css: Vec<String> = manifest
+        .core_styles
+        .iter()
+        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .collect();
+    iframe_css.extend(
+        manifest
+            .editor_styles
+            .iter()
+            .map(|s| format!("/h5p/editor/{s}?version={ver}")),
+    );
+
+    let mut iframe_js: Vec<String> = manifest
+        .editor_core_scripts
+        .iter()
+        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .collect();
+    iframe_js.extend(
+        manifest
+            .editor_scripts
+            .iter()
+            .map(|s| format!("/h5p/editor/{s}?version={ver}")),
+    );
+
+    let integration = json!({
+        "url": "/h5p",
+        "urlLibraries": format!("/h5p/libraries/{session_id}"),
+        "libraryUrl": "/h5p/core/js",
+        "pluginCacheBuster": format!("?version={ver}"),
+        "postUserStatistics": false,
+        "saveFreq": false,
+        "hubIsEnabled": true,
+        "fullscreenDisabled": 0,
+        "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+        "ajax": {
+            "contentUserData": format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId"),
+            "setFinished": format!("/h5p/ajax/{session_id}?action=set-finished")
+        },
+        "l10n": { "H5P": default_client_l10n() },
+        "editor": {
+            "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+            "apiVersion": {
+                "majorVersion": manifest.core_api_major,
+                "minorVersion": manifest.core_api_minor
+            },
+            "assets": { "css": iframe_css, "js": iframe_js },
+            "copyrightSemantics": default_copyright_semantics(),
+            "metadataSemantics": default_metadata_semantics(),
+            "fileIcon": {
+                "path": format!("/h5p/editor/images/binary-file.png?version={ver}"),
+                "width": 100,
+                "height": 100
+            },
+            "filesPath": format!("/h5p/content/{session_id}"),
+            "libraryUrl": "/h5p/editor/",
+            "nodeVersionId": session_id,
+            "language": lang,
+            "enableContentHub": false
+        }
+    });
+
+    let host_styles: Vec<String> = manifest
+        .core_styles
+        .iter()
+        .map(|s| format!(r#"<link rel="stylesheet" href="/h5p/core/{s}?version={ver}">"#))
+        .collect();
+    let mut host_scripts: Vec<String> = manifest
+        .editor_core_scripts
+        .iter()
+        .map(|s| format!(r#"<script src="/h5p/core/{s}?version={ver}"></script>"#))
+        .collect();
+    host_scripts.push(format!(
+        r#"<script src="/h5p/editor/scripts/h5peditor-editor.js?version={ver}"></script>"#
+    ));
+    host_scripts.push(format!(
+        r#"<script src="/h5p/editor/language/en.js?version={ver}"></script>"#
+    ));
+
+    let integration_json =
+        escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
+    let init_obj = json!({
+        "library": initial_library,
+        "params": serde_json::to_string(&initial_params_obj).unwrap_or_else(|_| "{}".into())
+    });
+    let init_json = escape_json_for_script(&serde_json::to_string(&init_obj).unwrap_or_default());
+
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        {styles}<style>\
+        html,body{{margin:0;padding:16px;background:#f6f7f9;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}}\
+        #editor-root{{max-width:var(--editor-max-width,1240px);margin:0 auto;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:12px;}}\
+        </style><script>window.H5PIntegration={integration_json};window.__H5P_STUDIO_INIT__={init_json};</script>\
+        {scripts}</head><body><div id=\"editor-root\"><div id=\"h5p-editor-mount\">Loading H5P Editor...</div></div>\
+        <script>{EDITOR_BRIDGE_JS}</script></body></html>",
+        styles = host_styles.join("\n"),
+        scripts = host_scripts.join("\n"),
+    );
+
+    Html(html).into_response()
+}

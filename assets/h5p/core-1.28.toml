@@ -1,0 +1,94 @@
+core_api_major = 1
+core_api_minor = 28
+h5p_version = "1.28"
+
+# H5P Core 1.28.0 stylesheets (player + editor)
+core_styles = [
+  "styles/h5p-fonts.css",
+  "styles/h5p.css",
+  "styles/h5p-confirmation-dialog.css",
+  "styles/h5p-core-button.css",
+  "styles/h5p-theme.css",
+  "styles/h5p-theme-variables.css",
+  "styles/h5p-tooltip.css",
+  "styles/h5p-table.css",
+]
+
+# H5P Core 1.28.0 scripts for player
+player_core_scripts = [
+  "js/jquery.js",
+  "js/h5p.js",
+  "js/h5p-event-dispatcher.js",
+  "js/h5p-x-api-event.js",
+  "js/h5p-x-api.js",
+  "js/h5p-content-type.js",
+  "js/h5p-confirmation-dialog.js",
+  "js/h5p-action-bar.js",
+  "js/request-queue.js",
+  "js/h5p-tooltip.js",
+]
+
+# H5P Core 1.28.0 scripts for editor host page and iframe
+editor_core_scripts = [
+  "js/jquery.js",
+  "js/h5p.js",
+  "js/h5p-event-dispatcher.js",
+  "js/h5p-x-api-event.js",
+  "js/h5p-x-api.js",
+  "js/h5p-content-type.js",
+  "js/h5p-confirmation-dialog.js",
+  "js/h5p-action-bar.js",
+  "js/h5p-tooltip.js",
+]
+
+# H5P Editor 1.28.2 stylesheets (note cropper.css instead of darkroom.css)
+editor_styles = [
+  "libs/cropper.css",
+  "styles/css/h5p-hub-client.css",
+  "styles/css/fonts.css",
+  "styles/css/application.css",
+  "styles/css/libs/zebra_datepicker.min.css",
+]
+
+# H5P Editor 1.28.2 scripts loaded inside the editor iframe
+editor_scripts = [
+  "scripts/h5peditor.js",
+  "language/en.js",
+  "scripts/h5p-hub-client.js",
+  "scripts/h5peditor-semantic-structure.js",
+  "scripts/h5peditor-library-selector.js",
+  "scripts/h5peditor-fullscreen-bar.js",
+  "scripts/h5peditor-form.js",
+  "scripts/h5peditor-text.js",
+  "scripts/h5peditor-html.js",
+  "scripts/h5peditor-number.js",
+  "scripts/h5peditor-textarea.js",
+  "scripts/h5peditor-file-uploader.js",
+  "scripts/h5peditor-file.js",
+  "scripts/h5peditor-image.js",
+  "scripts/h5peditor-image-popup.js",
+  "scripts/h5peditor-av.js",
+  "scripts/h5peditor-group.js",
+  "scripts/h5peditor-boolean.js",
+  "scripts/h5peditor-list.js",
+  "scripts/h5peditor-list-editor.js",
+  "scripts/h5peditor-library.js",
+  "scripts/h5peditor-library-list-cache.js",
+  "scripts/h5peditor-select.js",
+  "scripts/h5peditor-selector-hub.js",
+  "scripts/h5peditor-selector-legacy.js",
+  "scripts/h5peditor-dimensions.js",
+  "scripts/h5peditor-coordinates.js",
+  "scripts/h5peditor-none.js",
+  "scripts/h5peditor-metadata.js",
+  "scripts/h5peditor-metadata-author-widget.js",
+  "scripts/h5peditor-metadata-changelog-widget.js",
+  "scripts/h5peditor-pre-save.js",
+  "ckeditor/ckeditor.js",
+]
+
+# Editor outer-frame loader scripts
+editor_host_scripts = [
+  "scripts/h5peditor-editor.js",
+  "scripts/h5peditor-init.js",
+]

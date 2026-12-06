@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>H5P Studio</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="group">
+        <button id="btn-new" class="btn" title="New H5P (Cmd+N)">New</button>
+        <button id="btn-open" class="btn" title="Open .h5p (Cmd+O)">Open…</button>
+        <button id="btn-save" class="btn primary" title="Save (Cmd+S)">Save</button>
+        <button id="btn-save-as" class="btn" title="Save As (Cmd+Shift+S)">Save As…</button>
+      </div>
+
+      <div class="group segmented" role="tablist">
+        <button id="mode-edit" class="seg active" data-mode="edit">Editor</button>
+        <button id="mode-preview" class="seg" data-mode="preview">Preview</button>
+        <button id="mode-split" class="seg" data-mode="split">Split</button>
+      </div>
+
+      <div class="group">
+        <label class="select-wrap" title="Editor canvas max width">
+          <span>Width</span>
+          <select id="sel-width">
+            <option value="1000px">1000px</option>
+            <option value="1240px" selected>1240px</option>
+            <option value="100%">Full</option>
+          </select>
+        </label>
+        <label class="select-wrap" title="Active H5P library layer">
+          <span>Libraries</span>
+          <select id="sel-libset">
+            <option value="v128">Core 1.28 (v128)</option>
+            <option value="classic">Classic</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace mode-edit">
+      <section class="pane pane-editor">
+        <iframe id="frame-editor" title="H5P Editor"></iframe>
+      </section>
+      <section class="pane pane-preview">
+        <div class="preview-bar">
+          <span>Live Preview (Core 1.28)</span>
+          <div class="preview-actions">
+            <button id="btn-refresh-preview" class="btn small">Refresh Preview</button>
+            <button id="btn-reset-state" class="btn small">Reset Learner State</button>
+          </div>
+        </div>
+        <iframe id="frame-preview" title="H5P Preview"></iframe>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="status-file">Untitled H5P</span>
+      <span id="status-msg" class="status-msg">Ready</span>
+      <span id="status-meta" class="status-meta"></span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

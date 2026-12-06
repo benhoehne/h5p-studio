@@ -1,0 +1,88 @@
+(function () {
+  H5PEditor.$ = H5P.jQuery;
+  H5PEditor.basePath = H5PIntegration.editor.libraryUrl;
+  H5PEditor.contentId = H5PIntegration.editor.nodeVersionId;
+  H5PEditor.fileIcon = H5PIntegration.editor.fileIcon;
+  H5PEditor.ajaxPath = H5PIntegration.editor.ajaxPath;
+  H5PEditor.filesPath = H5PIntegration.editor.filesPath;
+  H5PEditor.apiVersion = H5PIntegration.editor.apiVersion;
+  H5PEditor.contentLanguage = H5PIntegration.editor.language || 'en';
+  H5PEditor.copyrightSemantics = H5PIntegration.editor.copyrightSemantics;
+  H5PEditor.metadataSemantics = H5PIntegration.editor.metadataSemantics;
+  H5PEditor.assets = H5PIntegration.editor.assets;
+  H5PEditor.baseUrl = '';
+  H5PEditor.enableContentHub = false;
+
+  const cfg = window.__H5P_STUDIO_INIT__ || { library: '', params: '{}' };
+  const mountEl = document.getElementById('h5p-editor-mount');
+
+  const editor = new H5PEditor.Editor(cfg.library, cfg.params, mountEl, function () {
+    window.parent.postMessage({ type: 'h5p-editor-ready' }, '*');
+    try {
+      const notifyDirty = function () {
+        window.parent.postMessage({ type: 'h5p-editor-dirty' }, '*');
+      };
+      this.document.addEventListener('input', notifyDirty, true);
+      this.document.addEventListener('change', notifyDirty, true);
+    } catch (_) {}
+  });
+
+  window.addEventListener('message', function (ev) {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'h5p-set-width') {
+      document.documentElement.style.setProperty('--editor-max-width', msg.width || '1240px');
+      return;
+    }
+    if (msg.type === 'h5p-request-content') {
+      const requestId = msg.requestId;
+      if (msg.strict) {
+        editor.getContent(
+          function (content) {
+            const parsed =
+              typeof content.params === 'string' ? JSON.parse(content.params) : content.params;
+            window.parent.postMessage(
+              {
+                type: 'h5p-content-response',
+                requestId,
+                ok: true,
+                mainLibrary: content.library,
+                params: parsed.params,
+                metadata: parsed.metadata,
+              },
+              '*'
+            );
+          },
+          function (err) {
+            window.parent.postMessage(
+              { type: 'h5p-content-response', requestId, ok: false, error: String(err) },
+              '*'
+            );
+          }
+        );
+      } else {
+        try {
+          const lib = editor.getLibrary();
+          const raw = editor.getParams();
+          window.parent.postMessage(
+            {
+              type: 'h5p-content-response',
+              requestId,
+              ok: !!lib && !!raw,
+              mainLibrary: lib || '',
+              params: raw ? raw.params : {},
+              metadata: raw ? raw.metadata : {},
+              error: !lib || !raw ? 'Select a content type first' : undefined,
+            },
+            '*'
+          );
+        } catch (e) {
+          window.parent.postMessage(
+            { type: 'h5p-content-response', requestId, ok: false, error: String(e) },
+            '*'
+          );
+        }
+      }
+    }
+  });
+})();
