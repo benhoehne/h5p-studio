@@ -1,5 +1,7 @@
 use crate::windows::{choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo};
-use h5p_core::{DocumentSummary, LibrarySet, SavePayload, ServerHandle, WorkspaceManager};
+use h5p_core::{
+    DocumentSummary, LibrarySet, RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
+};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -19,6 +21,8 @@ pub struct StudioState {
     pub closing_windows: Mutex<HashSet<String>>,
     pub window_counter: AtomicUsize,
     pub quitting: AtomicBool,
+    pub recoverable: Mutex<Vec<RecoverableSession>>,
+    pub recovery_offered: AtomicBool,
 }
 
 impl StudioState {
@@ -430,6 +434,103 @@ pub fn reset_learner_state(
     state
         .workspace
         .reset_user_data(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_recoverable(state: State<'_, StudioState>) -> Vec<RecoverableSession> {
+    if state.recovery_offered.swap(true, Ordering::SeqCst) {
+        return Vec::new();
+    }
+    state.recoverable.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub async fn confirm_recover(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: String,
+    source_path: Option<String>,
+) -> Result<bool, String> {
+    let subtitle = match source_path {
+        Some(p) => format!("\"{title}\"\n({p})"),
+        None => format!("\"{title}\""),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!(
+            "H5P Studio found unsaved changes from a previous session for {subtitle}.\n\nWould you like to recover this document?"
+        ))
+        .title("Recover Unsaved Document")
+        .kind(MessageDialogKind::Warning)
+        .parent(&window)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Recover".into(),
+            "Discard".into(),
+        ))
+        .show_with_result(move |res| {
+            let _ = tx.send(res);
+        });
+    let res = rx
+        .await
+        .map_err(|_| "Recovery dialog closed unexpectedly".to_string())?;
+    let recover = matches!(res, MessageDialogResult::Ok | MessageDialogResult::Yes)
+        || matches!(&res, MessageDialogResult::Custom(s) if s == "Recover");
+    Ok(recover)
+}
+
+#[tauri::command]
+pub async fn recover_document(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+    id: String,
+) -> Result<Option<DocumentSummary>, String> {
+    let workspace = state.workspace.clone();
+    let rec_id = id.clone();
+    let doc = tauri::async_runtime::spawn_blocking(move || workspace.recover_session(&rec_id))
+        .await
+        .map_err(|e| format!("Failed to join recovery task: {e}"))?
+        .map_err(|e| e.to_string())?;
+    state.recoverable.lock().unwrap().retain(|r| r.id != id);
+
+    let label = window.label().to_string();
+    let can_reuse = state
+        .window_sessions
+        .lock()
+        .unwrap()
+        .get(&label)
+        .and_then(|sid| state.workspace.session_summary(sid).ok())
+        .is_some_and(|s| s.source_path.is_none() && !s.dirty && s.main_library.is_none());
+
+    if can_reuse {
+        let prev = state
+            .window_sessions
+            .lock()
+            .unwrap()
+            .insert(label, doc.session_id.clone());
+        if let Some(prev_id) = prev {
+            let _ = state.workspace.close_session(&prev_id).await;
+        }
+        Ok(Some(doc))
+    } else {
+        let next_label = state.next_window_label();
+        state
+            .window_sessions
+            .lock()
+            .unwrap()
+            .insert(next_label.clone(), doc.session_id.clone());
+        spawn_document_window(&app, &next_label).map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub fn discard_recoverable(state: State<'_, StudioState>, id: String) -> Result<(), String> {
+    state.recoverable.lock().unwrap().retain(|r| r.id != id);
+    state
+        .workspace
+        .discard_recoverable(&id)
         .map_err(|e| e.to_string())
 }
 

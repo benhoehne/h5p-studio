@@ -181,17 +181,20 @@
         );
       } else {
         try {
-          const lib = editor.getLibrary();
-          const raw = editor.getParams();
+          const selector = editor.selector;
+          const lib = selector ? selector.getCurrentLibrary() : editor.getLibrary();
+          const form = selector ? selector.form : undefined;
+          const params = form ? form.params : undefined;
+          const metadata = form ? form.metadata : undefined;
           window.parent.postMessage(
             {
               type: 'h5p-content-response',
               requestId,
-              ok: !!lib && !!raw,
+              ok: !!lib && params !== undefined,
               mainLibrary: lib || '',
-              params: raw ? raw.params : {},
-              metadata: raw ? raw.metadata : {},
-              error: !lib || !raw ? 'Select a content type first' : undefined,
+              params: params || {},
+              metadata: metadata || {},
+              error: !lib || params === undefined ? 'Select a content type first' : undefined,
             },
             '*'
           );

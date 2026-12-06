@@ -24,22 +24,59 @@ fn main() {
         .collect();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let paths: Vec<PathBuf> = args
+                .into_iter()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file())
+                .collect();
+            if paths.is_empty() {
+                if let Some(win) = windows::focused_window(app) {
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            } else {
+                let h = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    for p in paths {
+                        let _ = commands::open_path_in_app(&h, None, p, LibrarySet::V128).await;
+                    }
+                });
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let mut extra_paths = Vec::new();
             if let Ok(res_dir) = app.path().resource_dir() {
                 extra_paths.push(res_dir.join("assets/h5p"));
             }
-            let user_libs = app.path().app_data_dir().ok().map(|d| d.join("libraries"));
+            let app_data_dir = app.path().app_data_dir().ok();
+            let user_libs = app_data_dir.as_ref().map(|d| d.join("libraries"));
+            let workspaces_root = app_data_dir
+                .as_ref()
+                .map(|d| d.join("workspaces"))
+                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-workspaces"));
 
             let asset_paths = H5pAssetPaths::discover(&extra_paths, user_libs)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
             let manifest = CoreAssetManifest::embedded_v128()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
             let workspace = Arc::new(
-                WorkspaceManager::new(asset_paths, manifest)
+                WorkspaceManager::with_workspaces_root(asset_paths, manifest, workspaces_root)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
+
+            let recoverable = workspace.scan_and_prune_recoverable().unwrap_or_else(|e| {
+                tracing::warn!("Failed scanning recoverable workspaces: {e}");
+                Vec::new()
+            });
+            if !recoverable.is_empty() {
+                tracing::info!(
+                    count = recoverable.len(),
+                    "Found crashed dirty documents for recovery"
+                );
+            }
 
             let server = tauri::async_runtime::block_on(h5p_core::start_server(workspace.clone()))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -55,6 +92,8 @@ fn main() {
                 closing_windows: Mutex::new(HashSet::new()),
                 window_counter: AtomicUsize::new(1),
                 quitting: AtomicBool::new(false),
+                recoverable: Mutex::new(recoverable),
+                recovery_offered: AtomicBool::new(false),
             });
 
             let app_menu = menu::build_menu(app.handle())?;
@@ -119,6 +158,10 @@ fn main() {
             commands::switch_library_set,
             commands::set_dirty,
             commands::reset_learner_state,
+            commands::list_recoverable,
+            commands::confirm_recover,
+            commands::recover_document,
+            commands::discard_recoverable,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");

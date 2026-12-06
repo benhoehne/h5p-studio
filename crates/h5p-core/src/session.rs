@@ -1,5 +1,5 @@
 use crate::error::{H5pError, Result};
-use crate::libraries::{InstalledLibrary, LibraryStore};
+use crate::libraries::{scan_dir, InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
 use crate::package::{
     copy_dir_recursive, extract_h5p_package, install_extracted_libraries,
@@ -13,9 +13,29 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoverableSession {
+    pub id: String,
+    pub source_path: Option<String>,
+    pub library_set: LibrarySet,
+    pub dirty: bool,
+    pub title: String,
+    pub main_library: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +66,7 @@ pub struct UserDataEntry {
 
 pub struct DocumentSession {
     pub id: Uuid,
-    pub work_dir: TempDir,
+    pub work_dir: PathBuf,
     pub source_path: Option<PathBuf>,
     pub library_set: LibrarySet,
     pub h5p_json: H5pJson,
@@ -61,11 +81,33 @@ pub struct DocumentSession {
 
 impl DocumentSession {
     pub fn content_dir(&self) -> PathBuf {
-        self.work_dir.path().join("content")
+        self.work_dir.join("content")
     }
 
     pub fn tmp_dir(&self) -> PathBuf {
-        self.work_dir.path().join("tmp")
+        self.work_dir.join("tmp")
+    }
+
+    pub fn persist_metadata(&self) {
+        let meta = RecoverableSession {
+            id: self.id.to_string(),
+            source_path: self
+                .source_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            library_set: self.library_set,
+            dirty: self.dirty,
+            title: self.h5p_json.title.clone(),
+            main_library: self.h5p_json.main_library_id().map(|id| id.ubername()),
+            updated_at_ms: now_epoch_ms(),
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&meta) {
+            let tmp = self.work_dir.join(".session.json.tmp");
+            let dst = self.work_dir.join("session.json");
+            if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &dst).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
     }
 
     pub fn summary(&self, library_count: usize, has_v128: bool) -> DocumentSummary {
@@ -88,16 +130,41 @@ impl DocumentSession {
 pub struct WorkspaceManager {
     pub assets: H5pAssetPaths,
     pub manifest: CoreAssetManifest,
+    workspaces_root: PathBuf,
+    _temp_root: Option<TempDir>,
     libraries: RwLock<Arc<LibraryStore>>,
     sessions: RwLock<HashMap<Uuid, Arc<RwLock<DocumentSession>>>>,
 }
 
 impl WorkspaceManager {
     pub fn new(assets: H5pAssetPaths, manifest: CoreAssetManifest) -> Result<Self> {
+        let temp_root = tempfile::Builder::new()
+            .prefix("h5p-studio-ws-")
+            .tempdir()?;
+        let root = temp_root.path().to_path_buf();
         let libraries = RwLock::new(Arc::new(LibraryStore::scan(&assets)?));
         Ok(Self {
             assets,
             manifest,
+            workspaces_root: root,
+            _temp_root: Some(temp_root),
+            libraries,
+            sessions: RwLock::new(HashMap::new()),
+        })
+    }
+
+    pub fn with_workspaces_root(
+        assets: H5pAssetPaths,
+        manifest: CoreAssetManifest,
+        workspaces_root: PathBuf,
+    ) -> Result<Self> {
+        fs::create_dir_all(&workspaces_root)?;
+        let libraries = RwLock::new(Arc::new(LibraryStore::scan(&assets)?));
+        Ok(Self {
+            assets,
+            manifest,
+            workspaces_root,
+            _temp_root: None,
             libraries,
             sessions: RwLock::new(HashMap::new()),
         })
@@ -180,9 +247,9 @@ impl WorkspaceManager {
 
     pub fn create_new(&self, library_set: LibrarySet) -> Result<DocumentSummary> {
         let id = Uuid::new_v4();
-        let work_dir = tempfile::Builder::new().prefix("h5p-studio-").tempdir()?;
-        fs::create_dir_all(work_dir.path().join("content"))?;
-        fs::create_dir_all(work_dir.path().join("tmp"))?;
+        let work_dir = self.workspaces_root.join(id.to_string());
+        fs::create_dir_all(work_dir.join("content"))?;
+        fs::create_dir_all(work_dir.join("tmp"))?;
 
         let libs = self.libraries();
         let library_view = libs.prepared_view(library_set);
@@ -199,6 +266,7 @@ impl WorkspaceManager {
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
         };
+        session.persist_metadata();
         let summary = session.summary(libs.count(library_set), libs.has_v128_overlay());
         self.sessions
             .write()
@@ -208,9 +276,15 @@ impl WorkspaceManager {
 
     pub fn open_h5p(&self, path: &Path, library_set: LibrarySet) -> Result<DocumentSummary> {
         let id = Uuid::new_v4();
-        let work_dir = tempfile::Builder::new().prefix("h5p-studio-").tempdir()?;
-        fs::create_dir_all(work_dir.path().join("tmp"))?;
-        let extracted = extract_h5p_package(path, work_dir.path())?;
+        let work_dir = self.workspaces_root.join(id.to_string());
+        fs::create_dir_all(work_dir.join("tmp"))?;
+        let extracted = match extract_h5p_package(path, &work_dir) {
+            Ok(ex) => ex,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&work_dir);
+                return Err(err);
+            }
+        };
         let libs = self.libraries();
         let library_view = libs.merged_view(library_set, Some(&extracted.embedded_libraries));
 
@@ -227,6 +301,7 @@ impl WorkspaceManager {
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
         };
+        session.persist_metadata();
         let summary = session.summary(libs.count(library_set), libs.has_v128_overlay());
         self.sessions
             .write()
@@ -258,7 +333,11 @@ impl WorkspaceManager {
         if let Some(session_arc) = arc {
             let save_lock = session_arc.read().save_lock.clone();
             let _guard = save_lock.lock().await;
+            let work_dir = session_arc.read().work_dir.clone();
             self.sessions.write().remove(&id);
+            if work_dir.exists() {
+                let _ = fs::remove_dir_all(&work_dir);
+            }
         }
         Ok(())
     }
@@ -269,18 +348,127 @@ impl WorkspaceManager {
         let mut s = arc.write();
         s.library_set = set;
         s.library_view = libs.merged_view(set, Some(&s.embedded_libraries));
+        s.persist_metadata();
         Ok(s.summary(libs.count(set), libs.has_v128_overlay()))
     }
 
     pub fn set_dirty(&self, session_id: &str, dirty: bool) -> Result<()> {
         let arc = self.get_session(session_id)?;
-        arc.write().dirty = dirty;
+        let mut s = arc.write();
+        s.dirty = dirty;
+        s.persist_metadata();
         Ok(())
     }
 
     pub fn reset_user_data(&self, session_id: &str) -> Result<()> {
         let arc = self.get_session(session_id)?;
         arc.write().user_data.clear();
+        Ok(())
+    }
+
+    /// Scans `workspaces_root` for orphaned folders not belonging to an active session.
+    /// Keeps folders whose `session.json` has `dirty: true` and removes all others.
+    pub fn scan_and_prune_recoverable(&self) -> Result<Vec<RecoverableSession>> {
+        if !self.workspaces_root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let active_ids: std::collections::HashSet<String> = self
+            .sessions
+            .read()
+            .keys()
+            .map(|id| id.to_string())
+            .collect();
+        let mut recoverable = Vec::new();
+
+        for entry_res in fs::read_dir(&self.workspaces_root)? {
+            let entry = entry_res?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            if active_ids.contains(&dir_name) {
+                continue;
+            }
+            let meta_path = path.join("session.json");
+            let parsed = fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<RecoverableSession>(&s).ok());
+            match parsed {
+                Some(meta) if meta.dirty && Uuid::parse_str(&dir_name).is_ok() => {
+                    recoverable.push(meta);
+                }
+                _ => {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+        recoverable.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        Ok(recoverable)
+    }
+
+    /// Reopens a crashed session directory in-place, marked dirty with its original source path.
+    pub fn recover_session(&self, recoverable_id: &str) -> Result<DocumentSummary> {
+        let id = Uuid::parse_str(recoverable_id)
+            .map_err(|_| H5pError::SessionNotFound(recoverable_id.to_string()))?;
+        let work_dir = self.workspaces_root.join(id.to_string());
+        let meta_raw = fs::read_to_string(work_dir.join("session.json"))
+            .map_err(|_| H5pError::SessionNotFound(recoverable_id.to_string()))?;
+        let meta: RecoverableSession = serde_json::from_str(&meta_raw)?;
+
+        let h5p_json: H5pJson = if work_dir.join("h5p.json").is_file() {
+            serde_json::from_str(&fs::read_to_string(work_dir.join("h5p.json"))?)?
+        } else {
+            H5pJson {
+                title: meta.title.clone(),
+                ..H5pJson::default()
+            }
+        };
+        let content_path = work_dir.join("content/content.json");
+        let content_json: Value = if content_path.is_file() {
+            serde_json::from_str(&fs::read_to_string(&content_path)?)?
+        } else {
+            Value::Object(serde_json::Map::new())
+        };
+        let embedded_libraries = scan_dir(&work_dir.join("embedded_libs")).unwrap_or_default();
+        fs::create_dir_all(work_dir.join("content"))?;
+        fs::create_dir_all(work_dir.join("tmp"))?;
+
+        let libs = self.libraries();
+        let library_view = libs.merged_view(meta.library_set, Some(&embedded_libraries));
+        let session = DocumentSession {
+            id,
+            work_dir,
+            source_path: meta.source_path.map(PathBuf::from),
+            library_set: meta.library_set,
+            h5p_json,
+            content_json,
+            embedded_libraries,
+            library_view,
+            user_data: HashMap::new(),
+            dirty: true,
+            save_lock: Arc::new(AsyncMutex::new(())),
+        };
+        session.persist_metadata();
+        let summary = session.summary(libs.count(meta.library_set), libs.has_v128_overlay());
+        self.sessions
+            .write()
+            .insert(id, Arc::new(RwLock::new(session)));
+        Ok(summary)
+    }
+
+    pub fn discard_recoverable(&self, recoverable_id: &str) -> Result<()> {
+        let id = Uuid::parse_str(recoverable_id)
+            .map_err(|_| H5pError::SessionNotFound(recoverable_id.to_string()))?;
+        if self.sessions.read().contains_key(&id) {
+            return Err(H5pError::InvalidPackage(
+                "Cannot discard an active session".into(),
+            ));
+        }
+        let work_dir = self.workspaces_root.join(id.to_string());
+        if work_dir.exists() {
+            fs::remove_dir_all(&work_dir)?;
+        }
         Ok(())
     }
 }
@@ -319,9 +507,11 @@ impl WorkspaceManager {
             serde_json::to_vec_pretty(&s.content_json)?,
         )?;
         fs::write(
-            s.work_dir.path().join("h5p.json"),
+            s.work_dir.join("h5p.json"),
             serde_json::to_vec_pretty(&s.h5p_json)?,
         )?;
+        s.dirty = true;
+        s.persist_metadata();
 
         let libs = self.libraries();
         Ok(s.summary(libs.count(s.library_set), libs.has_v128_overlay()))
@@ -389,6 +579,7 @@ impl WorkspaceManager {
         let mut s = arc.write();
         s.source_path = Some(target_path);
         s.dirty = false;
+        s.persist_metadata();
         Ok(s.summary(libs.count(s.library_set), libs.has_v128_overlay()))
     }
 }

@@ -84,10 +84,22 @@ function currentUiLang(): string {
   return encodeURIComponent(navigator.language || 'en');
 }
 
+const AUTOSAVE_INTERVAL_MS = 30_000;
+
+interface RecoverableSession {
+  id: string;
+  sourcePath: string | null;
+  librarySet: LibrarySet;
+  dirty: boolean;
+  title: string;
+  mainLibrary: string | null;
+  updatedAtMs: number;
+}
+
 function loadSessionFrames(doc: DocumentSummary) {
   currentDoc = doc;
   baselineSnapshot = null;
-  baselineFailed = false;
+  baselineFailed = doc.dirty;
   baselineGeneration += 1;
   const bust = Date.now();
   const lang = currentUiLang();
@@ -308,7 +320,9 @@ window.addEventListener('message', (ev) => {
       { type: 'h5p-set-width', width: $selWidth.value },
       '*'
     );
-    void settleBaseline(baselineGeneration);
+    if (!baselineFailed) {
+      void settleBaseline(baselineGeneration);
+    }
     return;
   }
   if (msg.type === 'h5p-editor-dirty') {
@@ -424,6 +438,28 @@ async function init() {
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
   loadSessionFrames(boot.document);
 
+  // Offer crash recovery for any dirty sessions left from a prior crash
+  try {
+    const recoverable = await invoke<RecoverableSession[]>('list_recoverable');
+    for (const item of recoverable) {
+      const shouldRecover = await invoke<boolean>('confirm_recover', {
+        title: item.title || 'Untitled H5P',
+        sourcePath: item.sourcePath,
+      });
+      if (shouldRecover) {
+        const reused = await invoke<DocumentSummary | null>('recover_document', { id: item.id });
+        if (reused) {
+          setStatus(`Recovered "${reused.title}"`, 'ok');
+          loadSessionFrames(reused);
+        }
+      } else {
+        await invoke('discard_recoverable', { id: item.id });
+      }
+    }
+  } catch (err) {
+    console.warn('Crash recovery check failed:', err);
+  }
+
   let dirtyPollInFlight = false;
   window.setInterval(() => {
     if (dirtyPollInFlight || !document.hasFocus() || !currentDoc || baselineSnapshot === null) {
@@ -437,6 +473,25 @@ async function init() {
         dirtyPollInFlight = false;
       });
   }, 3000);
+
+  let autosaveInFlight = false;
+  window.setInterval(() => {
+    if (autosaveInFlight || !currentDoc) return;
+    autosaveInFlight = true;
+    void isDirty()
+      .then(async (dirty) => {
+        if (!dirty || !currentDoc) return;
+        try {
+          const payload = await requestEditorContent(false);
+          await invoke<DocumentSummary>('apply_preview_state', { payload });
+        } catch {
+          // No content type selected yet or transient editor state
+        }
+      })
+      .finally(() => {
+        autosaveInFlight = false;
+      });
+  }, AUTOSAVE_INTERVAL_MS);
 }
 
 void init().catch((err) => {
