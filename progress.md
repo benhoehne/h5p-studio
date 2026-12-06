@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 2 — Native macOS Desktop UX & Multi-Window (`crates/app-tauri` + `ui/`)
-- **Active Work Package:** `WP-21` — Unsaved-changes guard and session lifecycle (`D8`, `D15`)
-- **Branch:** `wp-21-unsaved-guard` (from `main` after merging `WP-20`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-21`–`WP-24` remaining).
-- **Current Point in Implementation:** `WP-20` verified, merged, and pushed. Starting `WP-21` (async `close_session` waiting on `save_lock`, native `confirm_unsaved` dialog, `guardUnsaved()`, window-close & app-quit interception, idempotent `bootstrap_app` per window label).
+- **Active Work Package:** `WP-22` — Multi-window document model (`D14`, `D18`)
+- **Branch:** `wp-22-multi-window` (from `main` after merging `WP-21`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-22`–`WP-24` remaining).
+- **Current Point in Implementation:** `WP-21` verified, merged, and pushed. Starting `WP-22` (multi-window capability `["main", "doc-*"]`, Rust-owned window->session routing, pure target-window chooser, focused-window menu routing, and Finder multi-file open queue).
 
 ---
 
@@ -40,8 +40,8 @@
   - [x] **WP-16** Library upload and local install (`D16`, `D17`) — *completed, merged & pushed*
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
   - [x] **WP-20** Reliable dirty tracking (`D7`) — *completed, merged & pushed*
-  - [ ] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) ← **IN PROGRESS**
-  - [ ] **WP-22** Multi-window document model (`D14`, `D18`)
+  - [x] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) — *completed, merged & pushed*
+  - [ ] **WP-22** Multi-window document model (`D14`, `D18`) ← **IN PROGRESS**
   - [ ] **WP-23** Crash recovery *(blocked on Q7)*
   - [ ] **WP-24** Settings persistence and macOS polish
 - [ ] **Phase 3 — Core 1.28-Safe Exporter & CLI**
@@ -241,12 +241,27 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Make `WorkspaceManager::close_session` `async` and acquire `save_lock` before removing the session.
-- [ ] **Step 2:** Add `confirm_unsaved(window, title)` native dialog command (`Save` / `Don't Save` / `Cancel`) and `close_window(window)` command.
-- [ ] **Step 3:** Add per-window session map (`HashMap<String, String>`) in `StudioState` so `bootstrap_app` returns the existing session on reload (`D15`).
-- [ ] **Step 4:** Intercept `WindowEvent::CloseRequested` and `RunEvent::ExitRequested` (plus custom `app_quit` menu item `CmdOrCtrl+Q` so quit reliably goes through the guard).
-- [ ] **Step 5:** Implement `guardUnsaved()` in `ui/src/main.ts`, wire it into `doNew`, `doOpenDialog`, `doOpenPath`, and `close-requested`, and remove all `window.confirm` calls.
-- [ ] **Step 6:** Add Rust unit/integration tests for `close_session` waiting on `save_lock` and idempotent window-session lookup; verify `grep -n 'window.confirm' ui/src` is empty.
+- [x] **Step 1:** Make `WorkspaceManager::close_session` `async` and acquire `save_lock` before removing the session.
+- [x] **Step 2:** Add `confirm_unsaved(window, title)` native dialog command (`Save` / `Don't Save` / `Cancel`) and `close_window(window)` command.
+- [x] **Step 3:** Add per-window session map (`HashMap<String, String>`) in `StudioState` so `bootstrap_app` returns the existing session on reload (`D15`).
+- [x] **Step 4:** Intercept `WindowEvent::CloseRequested` and `RunEvent::ExitRequested` (plus custom `app_quit` menu item `CmdOrCtrl+Q` so quit reliably goes through the guard).
+- [x] **Step 5:** Implement `guardUnsaved()` in `ui/src/main.ts`, wire it into `doNew`, `doOpenDialog`, `doOpenPath`, and `close-requested`, and remove all `window.confirm` calls.
+- [x] **Step 6:** Add Rust unit/integration tests for `close_session` waiting on `save_lock` and idempotent window-session lookup; verify `grep -n 'window.confirm' ui/src` is empty.
+
+---
+
+## Current Work Package: WP-22 — Multi-window document model (`D14`, `D18`)
+
+**Goal:** Each open `.h5p` gets its own window; window->session ownership lives solely in Rust; menu events target only the focused window; Finder multi-file opens work on both cold start and warm start.
+
+### Checklist
+
+- [ ] **Step 1:** Update `crates/app-tauri/capabilities/default.json` `windows` to `["main", "doc-*"]`.
+- [ ] **Step 2:** Make `window.label() -> session_id` the single source of truth for all document commands (`apply_preview_state`, `save_document`, `save_document_as_dialog`, `switch_library_set`, `set_dirty`, `reset_learner_state`); remove `session_id`/`previous_session_id` command args from Rust and UI.
+- [ ] **Step 3:** Add pure, testable `choose_open_target(windows, asking_label, target_path) -> OpenTarget` (`Focus(label)` / `Reuse(label)` / `NewWindow`) and `WebviewWindowBuilder` helper for `doc-<counter>` windows.
+- [ ] **Step 4:** Route document menu actions via `emit_to` to only the focused window; handle New, Open, and Quit directly in Rust.
+- [ ] **Step 5:** Replace single `initial_file` & `open-file-path` event with a `pending_open_files: VecDeque<PathBuf>` queue drained on `bootstrap_app` and `RunEvent::Opened`.
+- [ ] **Step 6:** Add unit tests for `choose_open_target` (all 3 cases) and multi-path cold-start queue; verify `grep -n 'sessionId\|previousSessionId' ui/src/main.ts` shows no command args.
 
 ---
 
@@ -368,6 +383,12 @@
   - Verified in `h5peditor-library-selector.js` & `h5peditor-text.js` that `editor.getParams()` calls `.validate()` and renders red error markup on empty required fields; implemented side-effect-free `captureSnapshot()` in `crates/h5p-core/src/server/editor_bridge.js` reading `editor.selector.getCurrentLibrary()`, `form.params`, `form.metadata`, and live DOM input/`[contenteditable]` values directly.
   - Added `h5p-request-snapshot` / `h5p-snapshot-response` bridge messages, 500 ms × 10 baseline settling, authoritative `isDirty()` (5 s timeout -> dirty), fast `input`/`change` hint + 3 s focused bidirectional polling, and baseline reset on Save in `ui/src/main.ts`.
   - All checks passed (`ui build` 23.40 kB JS, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, 33 offline tests).
+  - Merged `wp-20-dirty-tracking` into `main` and pushed (`4a4b9f6`).
+- **WP-21 Steps 1–6 (Completed):**
+  - `crates/h5p-core/src/session.rs`: made `close_session` `async` waiting on `save_lock`, added `session_summary`.
+  - `crates/app-tauri/src/{commands.rs,main.rs,menu.rs}`: added per-window `window_sessions` map (`D15`), native `confirm_unsaved` (`Save` / `Don't Save` / `Cancel`), `close_window` & `cancel_quit`, `WindowEvent::CloseRequested` & `RunEvent::ExitRequested` guards, and custom `app_quit` menu item (`CmdOrCtrl+Q`).
+  - `ui/src/main.ts`: added `guardUnsaved()`, removed all `window.confirm` calls, wired `close-requested`.
+  - Added `crates/h5p-core/tests/session_lifecycle.rs` and `bootstrap_for_window_returns_same_session_on_second_call`; all 35 workspace tests passed with zero warnings.
 
 ---
 

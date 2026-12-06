@@ -238,8 +238,17 @@ async function setViewMode(mode: ViewMode) {
   }
 }
 
+async function guardUnsaved(): Promise<boolean> {
+  if (!(await isDirty())) return true;
+  const title = currentDoc?.title?.trim() || 'Untitled H5P';
+  const choice = await invoke<'save' | 'discard' | 'cancel'>('confirm_unsaved', { title });
+  if (choice === 'discard') return true;
+  if (choice === 'save') return await doSave(false);
+  return false;
+}
+
 async function doNew() {
-  if ((await isDirty()) && !window.confirm('Discard unsaved changes and start a new H5P?')) {
+  if (!(await guardUnsaved())) {
     return;
   }
   try {
@@ -256,7 +265,7 @@ async function doNew() {
 }
 
 async function doOpenDialog() {
-  if ((await isDirty()) && !window.confirm('Discard unsaved changes and open another file?')) {
+  if (!(await guardUnsaved())) {
     return;
   }
   try {
@@ -279,6 +288,9 @@ async function doOpenDialog() {
 }
 
 async function doOpenPath(path: string) {
+  if (!(await guardUnsaved())) {
+    return;
+  }
   try {
     setStatus('Opening…');
     const libSet = ($selLibset.value as LibrarySet) || 'v128';
@@ -295,8 +307,8 @@ async function doOpenPath(path: string) {
   }
 }
 
-async function doSave(forceSaveAs = false) {
-  if (!currentDoc) return;
+async function doSave(forceSaveAs = false): Promise<boolean> {
+  if (!currentDoc) return false;
   try {
     setStatus('Saving…');
     const payload = await requestEditorContent(true);
@@ -321,11 +333,14 @@ async function doSave(forceSaveAs = false) {
       void updateChrome();
       await captureBaselineNow();
       setStatus(`Saved atomically in ${Math.round(performance.now() - t0)} ms`, 'ok');
+      return true;
     } else {
       setStatus('Save canceled');
+      return false;
     }
   } catch (err) {
     setStatus(`Save failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+    return false;
   }
 }
 
@@ -434,6 +449,18 @@ async function init() {
 
   await listen<string>('open-file-path', (event) => {
     if (event.payload) void doOpenPath(event.payload);
+  });
+
+  await listen('close-requested', async () => {
+    try {
+      if (await guardUnsaved()) {
+        await invoke('close_window');
+      } else {
+        await invoke('cancel_quit');
+      }
+    } catch {
+      await invoke('cancel_quit');
+    }
   });
 
   const t0 = performance.now();

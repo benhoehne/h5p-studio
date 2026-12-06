@@ -244,10 +244,22 @@ impl WorkspaceManager {
             .ok_or_else(|| H5pError::SessionNotFound(session_id.to_string()))
     }
 
-    pub fn close_session(&self, session_id: &str) -> Result<()> {
+    pub fn session_summary(&self, session_id: &str) -> Result<DocumentSummary> {
+        let arc = self.get_session(session_id)?;
+        let libs = self.libraries();
+        let s = arc.read();
+        Ok(s.summary(libs.count(s.library_set), libs.has_v128_overlay()))
+    }
+
+    pub async fn close_session(&self, session_id: &str) -> Result<()> {
         let id = Uuid::parse_str(session_id)
             .map_err(|_| H5pError::SessionNotFound(session_id.to_string()))?;
-        self.sessions.write().remove(&id);
+        let arc = self.sessions.read().get(&id).cloned();
+        if let Some(session_arc) = arc {
+            let save_lock = session_arc.read().save_lock.clone();
+            let _guard = save_lock.lock().await;
+            self.sessions.write().remove(&id);
+        }
         Ok(())
     }
 
