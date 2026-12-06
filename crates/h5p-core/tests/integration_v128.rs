@@ -78,12 +78,12 @@ async fn round_trip_real_v128_package_and_http_routes() {
     let scan_ms = t0.elapsed().as_millis();
     println!(
         "Scanned v128={} classic={} libraries in {} ms",
-        ws.libraries.count(LibrarySet::V128),
-        ws.libraries.count(LibrarySet::Classic),
+        ws.libraries().count(LibrarySet::V128),
+        ws.libraries().count(LibrarySet::Classic),
         scan_ms
     );
-    assert!(ws.libraries.count(LibrarySet::V128) >= 150);
-    assert!(ws.libraries.has_v128_overlay());
+    assert!(ws.libraries().count(LibrarySet::V128) >= 150);
+    assert!(ws.libraries().has_v128_overlay());
 
     // Open real Core 1.28 .h5p package
     let summary = ws

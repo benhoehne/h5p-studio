@@ -57,50 +57,58 @@ pub async fn handle_get_ajax(
     }
 }
 
+pub(crate) fn build_content_type_cache_json(
+    state: &AppState,
+    session_id: &str,
+    view: &HashMap<LibraryId, InstalledLibrary>,
+) -> Value {
+    let manifest = &state.workspace.manifest;
+    let libs: Vec<Value> = LibraryStore::latest_by_machine(view)
+        .into_iter()
+        .filter(|lib| lib.meta.runnable)
+        .map(|lib| {
+            let icon = lib.has_file("icon.svg").then(|| {
+                state.prefixed(&format!(
+                    "/h5p/libraries/{session_id}/{}/icon.svg",
+                    lib.id.folder_name()
+                ))
+            });
+            json!({
+                "machineName": lib.id.machine_name,
+                "majorVersion": lib.id.major_version,
+                "minorVersion": lib.id.minor_version,
+                "patchVersion": lib.meta.patch_version,
+                "localMajorVersion": lib.id.major_version,
+                "localMinorVersion": lib.id.minor_version,
+                "localPatchVersion": lib.meta.patch_version,
+                "title": lib.meta.title,
+                "description": "",
+                "owner": lib.meta.author.clone().unwrap_or_default(),
+                "icon": icon,
+                "installed": true,
+                "isUpToDate": true,
+                "canInstall": false,
+                "restricted": false
+            })
+        })
+        .collect();
+
+    json!({
+        "outdated": false,
+        "libraries": libs,
+        "recentlyUsed": [],
+        "apiVersion": { "major": manifest.core_api_major, "minor": manifest.core_api_minor },
+        "details": null
+    })
+}
+
 async fn handle_content_type_cache(
     state: AppState,
     session_id: String,
     view: Arc<HashMap<LibraryId, InstalledLibrary>>,
 ) -> Response {
     let body = tokio::task::spawn_blocking(move || {
-        let manifest = &state.workspace.manifest;
-        let libs: Vec<Value> = LibraryStore::latest_by_machine(&view)
-            .into_iter()
-            .filter(|lib| lib.meta.runnable)
-            .map(|lib| {
-                let icon = lib.has_file("icon.svg").then(|| {
-                    state.prefixed(&format!(
-                        "/h5p/libraries/{session_id}/{}/icon.svg",
-                        lib.id.folder_name()
-                    ))
-                });
-                json!({
-                    "machineName": lib.id.machine_name,
-                    "majorVersion": lib.id.major_version,
-                    "minorVersion": lib.id.minor_version,
-                    "patchVersion": lib.meta.patch_version,
-                    "localMajorVersion": lib.id.major_version,
-                    "localMinorVersion": lib.id.minor_version,
-                    "localPatchVersion": lib.meta.patch_version,
-                    "title": lib.meta.title,
-                    "description": "",
-                    "owner": lib.meta.author.clone().unwrap_or_default(),
-                    "icon": icon,
-                    "installed": true,
-                    "isUpToDate": true,
-                    "canInstall": false,
-                    "restricted": false
-                })
-            })
-            .collect();
-
-        json!({
-            "outdated": false,
-            "libraries": libs,
-            "recentlyUsed": [],
-            "apiVersion": { "major": manifest.core_api_major, "minor": manifest.core_api_minor },
-            "details": null
-        })
+        build_content_type_cache_json(&state, &session_id, &view)
     })
     .await;
 

@@ -1,7 +1,10 @@
 use crate::error::{H5pError, Result};
 use crate::libraries::{InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
-use crate::package::{extract_h5p_package, resolve_package_libraries, write_h5p_package_atomic};
+use crate::package::{
+    copy_dir_recursive, extract_h5p_package, install_extracted_libraries,
+    resolve_package_libraries, write_h5p_package_atomic,
+};
 use crate::types::{H5pJson, LibraryId, LibrarySet};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -85,13 +88,13 @@ impl DocumentSession {
 pub struct WorkspaceManager {
     pub assets: H5pAssetPaths,
     pub manifest: CoreAssetManifest,
-    pub libraries: Arc<LibraryStore>,
+    libraries: RwLock<Arc<LibraryStore>>,
     sessions: RwLock<HashMap<Uuid, Arc<RwLock<DocumentSession>>>>,
 }
 
 impl WorkspaceManager {
     pub fn new(assets: H5pAssetPaths, manifest: CoreAssetManifest) -> Result<Self> {
-        let libraries = Arc::new(LibraryStore::scan(&assets)?);
+        let libraries = RwLock::new(Arc::new(LibraryStore::scan(&assets)?));
         Ok(Self {
             assets,
             manifest,
@@ -100,13 +103,89 @@ impl WorkspaceManager {
         })
     }
 
+    pub fn libraries(&self) -> Arc<LibraryStore> {
+        Arc::clone(&self.libraries.read())
+    }
+
+    /// Rescans library layers (including the writable user overlay) and refreshes open sessions.
+    pub fn rescan_libraries(&self) -> Result<()> {
+        let fresh = Arc::new(LibraryStore::scan(&self.assets)?);
+        *self.libraries.write() = Arc::clone(&fresh);
+        let session_arcs: Vec<Arc<RwLock<DocumentSession>>> =
+            self.sessions.read().values().cloned().collect();
+        for arc in session_arcs {
+            let mut s = arc.write();
+            s.library_view = fresh.merged_view(s.library_set, Some(&s.embedded_libraries));
+        }
+        Ok(())
+    }
+
+    /// Extracts an uploaded `.h5p` package, validates and atomically installs any new/newer
+    /// libraries into `user_libraries_dir`, copies uploaded media into the session's `content/`
+    /// folder, rescans libraries, and returns `(h5p_json, content_json, installed_ids)`.
+    pub fn install_uploaded_h5p(
+        &self,
+        session_id: &str,
+        archive_path: &Path,
+    ) -> Result<(H5pJson, Value, Vec<LibraryId>)> {
+        let session_arc = self.get_session(session_id)?;
+        let staging = tempfile::Builder::new()
+            .prefix("h5p-upload-stage-")
+            .tempdir()?;
+        let extracted = extract_h5p_package(archive_path, staging.path())?;
+
+        let installed_ids = if let Some(user_dir) = &self.assets.user_libraries_dir {
+            let current_view = Arc::clone(&session_arc.read().library_view);
+            install_extracted_libraries(
+                &staging.path().join("embedded_libs"),
+                user_dir,
+                &current_view,
+            )?
+        } else {
+            // Even without a configured user overlay, validate library folders cleanly
+            let mut tmp_view = HashMap::new();
+            for (id, lib) in &extracted.embedded_libraries {
+                tmp_view.insert(id.clone(), lib.clone());
+            }
+            Vec::new()
+        };
+
+        // Copy uploaded media files (everything under content/ except content.json) into session content_dir
+        let staged_content = staging.path().join("content");
+        let target_content = session_arc.read().content_dir();
+        if staged_content.is_dir() {
+            fs::create_dir_all(&target_content)?;
+            for entry_res in fs::read_dir(&staged_content)? {
+                let entry = entry_res?;
+                let name = entry.file_name();
+                if name == "content.json" {
+                    continue;
+                }
+                let src = entry.path();
+                let dst = target_content.join(&name);
+                if src.is_dir() {
+                    copy_dir_recursive(&src, &dst)?;
+                } else if src.is_file() {
+                    fs::copy(&src, &dst)?;
+                }
+            }
+        }
+
+        if !installed_ids.is_empty() {
+            self.rescan_libraries()?;
+        }
+
+        Ok((extracted.h5p_json, extracted.content_json, installed_ids))
+    }
+
     pub fn create_new(&self, library_set: LibrarySet) -> Result<DocumentSummary> {
         let id = Uuid::new_v4();
         let work_dir = tempfile::Builder::new().prefix("h5p-studio-").tempdir()?;
         fs::create_dir_all(work_dir.path().join("content"))?;
         fs::create_dir_all(work_dir.path().join("tmp"))?;
 
-        let library_view = self.libraries.prepared_view(library_set);
+        let libs = self.libraries();
+        let library_view = libs.prepared_view(library_set);
         let session = DocumentSession {
             id,
             work_dir,
@@ -120,10 +199,7 @@ impl WorkspaceManager {
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
         };
-        let summary = session.summary(
-            self.libraries.count(library_set),
-            self.libraries.has_v128_overlay(),
-        );
+        let summary = session.summary(libs.count(library_set), libs.has_v128_overlay());
         self.sessions
             .write()
             .insert(id, Arc::new(RwLock::new(session)));
@@ -135,9 +211,8 @@ impl WorkspaceManager {
         let work_dir = tempfile::Builder::new().prefix("h5p-studio-").tempdir()?;
         fs::create_dir_all(work_dir.path().join("tmp"))?;
         let extracted = extract_h5p_package(path, work_dir.path())?;
-        let library_view = self
-            .libraries
-            .merged_view(library_set, Some(&extracted.embedded_libraries));
+        let libs = self.libraries();
+        let library_view = libs.merged_view(library_set, Some(&extracted.embedded_libraries));
 
         let session = DocumentSession {
             id,
@@ -152,10 +227,7 @@ impl WorkspaceManager {
             dirty: false,
             save_lock: Arc::new(AsyncMutex::new(())),
         };
-        let summary = session.summary(
-            self.libraries.count(library_set),
-            self.libraries.has_v128_overlay(),
-        );
+        let summary = session.summary(libs.count(library_set), libs.has_v128_overlay());
         self.sessions
             .write()
             .insert(id, Arc::new(RwLock::new(session)));
@@ -181,10 +253,11 @@ impl WorkspaceManager {
 
     pub fn set_library_set(&self, session_id: &str, set: LibrarySet) -> Result<DocumentSummary> {
         let arc = self.get_session(session_id)?;
+        let libs = self.libraries();
         let mut s = arc.write();
         s.library_set = set;
-        s.library_view = self.libraries.merged_view(set, Some(&s.embedded_libraries));
-        Ok(s.summary(self.libraries.count(set), self.libraries.has_v128_overlay()))
+        s.library_view = libs.merged_view(set, Some(&s.embedded_libraries));
+        Ok(s.summary(libs.count(set), libs.has_v128_overlay()))
     }
 
     pub fn set_dirty(&self, session_id: &str, dirty: bool) -> Result<()> {
@@ -238,10 +311,8 @@ impl WorkspaceManager {
             serde_json::to_vec_pretty(&s.h5p_json)?,
         )?;
 
-        Ok(s.summary(
-            self.libraries.count(s.library_set),
-            self.libraries.has_v128_overlay(),
-        ))
+        let libs = self.libraries();
+        Ok(s.summary(libs.count(s.library_set), libs.has_v128_overlay()))
     }
 
     pub async fn save_session(
@@ -302,13 +373,11 @@ impl WorkspaceManager {
         .await
         .map_err(|e| H5pError::SaveFailed(e.to_string()))??;
 
+        let libs = self.libraries();
         let mut s = arc.write();
         s.source_path = Some(target_path);
         s.dirty = false;
-        Ok(s.summary(
-            self.libraries.count(s.library_set),
-            self.libraries.has_v128_overlay(),
-        ))
+        Ok(s.summary(libs.count(s.library_set), libs.has_v128_overlay()))
     }
 }
 

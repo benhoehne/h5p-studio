@@ -127,13 +127,13 @@ async fn streaming_upload_of_50mb_file_succeeds_with_exact_length() {
 fn prepared_library_views_are_shared_without_cloning() {
     let ws = synthetic_workspace();
     let doc = ws.create_new(LibrarySet::V128).unwrap();
-    let expected_v128 = ws.libraries.prepared_view(LibrarySet::V128);
+    let expected_v128 = ws.libraries().prepared_view(LibrarySet::V128);
     let session_view = Arc::clone(&ws.get_session(&doc.session_id).unwrap().read().library_view);
     assert!(Arc::ptr_eq(&expected_v128, &session_view));
 
     ws.set_library_set(&doc.session_id, LibrarySet::Classic)
         .unwrap();
-    let expected_classic = ws.libraries.prepared_view(LibrarySet::Classic);
+    let expected_classic = ws.libraries().prepared_view(LibrarySet::Classic);
     let updated_view = Arc::clone(&ws.get_session(&doc.session_id).unwrap().read().library_view);
     assert!(Arc::ptr_eq(&expected_classic, &updated_view));
 }

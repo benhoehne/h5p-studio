@@ -4,11 +4,32 @@ use crate::types::{H5pJson, LibraryDependency, LibraryId};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+pub const MAX_ARCHIVE_ENTRIES: usize = 20_000;
+pub const MAX_ARCHIVE_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractionLimits {
+    pub max_entries: usize,
+    pub max_file_bytes: u64,
+    pub max_total_bytes: u64,
+}
+
+impl Default for ExtractionLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: MAX_ARCHIVE_ENTRIES,
+            max_file_bytes: MAX_ARCHIVE_FILE_BYTES,
+            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+        }
+    }
+}
 
 pub struct ExtractedPackage {
     pub h5p_json: H5pJson,
@@ -16,18 +37,37 @@ pub struct ExtractedPackage {
     pub embedded_libraries: HashMap<LibraryId, InstalledLibrary>,
 }
 
-/// Safely extracts an `.h5p` ZIP archive into `work_dir` with zip-slip protection.
+/// Safely extracts an `.h5p` ZIP archive into `work_dir` with zip-slip protection and default limits.
 pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<ExtractedPackage> {
+    extract_h5p_package_with_limits(archive_path, work_dir, ExtractionLimits::default())
+}
+
+/// Safely extracts an `.h5p` ZIP archive into `work_dir` enforcing entry count and byte limits.
+pub fn extract_h5p_package_with_limits(
+    archive_path: &Path,
+    work_dir: &Path,
+    limits: ExtractionLimits,
+) -> Result<ExtractedPackage> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(file)?;
+
+    if archive.len() > limits.max_entries {
+        return Err(H5pError::InvalidPackage(format!(
+            "Archive has {} entries, exceeding limit of {}",
+            archive.len(),
+            limits.max_entries
+        )));
+    }
 
     let content_dir = work_dir.join("content");
     let embedded_libs_dir = work_dir.join("embedded_libs");
     fs::create_dir_all(&content_dir)?;
     fs::create_dir_all(&embedded_libs_dir)?;
 
+    let mut total_bytes: u64 = 0;
+
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
+        let entry = archive.by_index(i)?;
         let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             return Err(H5pError::UnsafeArchivePath(PathBuf::from(entry.name())));
         };
@@ -36,6 +76,15 @@ pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<Extra
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
         {
             return Err(H5pError::UnsafeArchivePath(rel_path));
+        }
+
+        if !entry.is_dir() && entry.size() > limits.max_file_bytes {
+            return Err(H5pError::InvalidPackage(format!(
+                "Archive entry `{}` size {} exceeds per-file limit of {} bytes",
+                rel_path.display(),
+                entry.size(),
+                limits.max_file_bytes
+            )));
         }
 
         let target = if rel_path == Path::new("h5p.json") || rel_path.starts_with("content") {
@@ -51,7 +100,24 @@ pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<Extra
                 fs::create_dir_all(parent)?;
             }
             let mut out = File::create(&target)?;
-            io::copy(&mut entry, &mut out)?;
+            let remaining_total = limits.max_total_bytes.saturating_sub(total_bytes);
+            let max_this_entry = limits.max_file_bytes.min(remaining_total);
+            let mut limited = entry.take(max_this_entry.saturating_add(1));
+            let written = io::copy(&mut limited, &mut out)?;
+            if written > limits.max_file_bytes {
+                return Err(H5pError::InvalidPackage(format!(
+                    "Archive entry `{}` exceeds per-file limit of {} bytes",
+                    rel_path.display(),
+                    limits.max_file_bytes
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(written);
+            if total_bytes > limits.max_total_bytes {
+                return Err(H5pError::InvalidPackage(format!(
+                    "Archive uncompressed size exceeds total limit of {} bytes",
+                    limits.max_total_bytes
+                )));
+            }
         }
     }
 
@@ -77,6 +143,126 @@ pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<Extra
         content_json,
         embedded_libraries,
     })
+}
+
+/// Validates and atomically installs extracted library directories into `user_libs_dir`.
+/// Returns the list of newly installed or patch-upgraded library IDs.
+pub fn install_extracted_libraries(
+    embedded_libs_dir: &Path,
+    user_libs_dir: &Path,
+    existing_view: &HashMap<LibraryId, InstalledLibrary>,
+) -> Result<Vec<LibraryId>> {
+    if !embedded_libs_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fs::create_dir_all(user_libs_dir)?;
+
+    let mut candidates: Vec<(PathBuf, crate::types::LibraryJson)> = Vec::new();
+    for entry_res in fs::read_dir(embedded_libs_dir)? {
+        let entry = entry_res?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let folder_name = entry.file_name().to_string_lossy().to_string();
+        if folder_name.starts_with('.') {
+            continue;
+        }
+        let lib_json_path = dir.join("library.json");
+        if !lib_json_path.is_file() {
+            continue;
+        }
+        let raw = fs::read_to_string(&lib_json_path)?;
+        let meta: crate::types::LibraryJson = serde_json::from_str(&raw).map_err(|e| {
+            H5pError::InvalidPackage(format!("Invalid library.json in `{folder_name}`: {e}"))
+        })?;
+        let expected_folder = meta.id().folder_name();
+        if folder_name != expected_folder {
+            return Err(H5pError::InvalidPackage(format!(
+                "Library folder `{folder_name}` does not match library.json `{expected_folder}`"
+            )));
+        }
+        if let Some(add_to) = &meta.add_to {
+            tracing::warn!(
+                library = %expected_folder,
+                add_to = %add_to,
+                "Uploaded library declares addTo (not applied automatically)"
+            );
+        }
+        candidates.push((dir, meta));
+    }
+
+    let mut installed = Vec::new();
+    for (src_dir, meta) in candidates {
+        let id = meta.id();
+        if let Some(existing) = existing_view.get(&id) {
+            if existing.meta.patch_version >= meta.patch_version {
+                continue;
+            }
+        }
+        let folder = id.folder_name();
+        let tmp_dir = user_libs_dir.join(format!(".{folder}.{}.tmp", uuid::Uuid::new_v4()));
+        let final_dir = user_libs_dir.join(&folder);
+
+        if let Err(err) = copy_dir_recursive(&src_dir, &tmp_dir) {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(err);
+        }
+
+        let backup_dir = if final_dir.exists() {
+            let b = user_libs_dir.join(format!(".{folder}.{}.old", uuid::Uuid::new_v4()));
+            if let Err(err) = fs::rename(&final_dir, &b) {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(H5pError::Io(err));
+            }
+            Some(b)
+        } else {
+            None
+        };
+
+        if let Err(err) = fs::rename(&tmp_dir, &final_dir) {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            if let Some(b) = backup_dir {
+                let _ = fs::rename(&b, &final_dir);
+            }
+            return Err(H5pError::Io(err));
+        }
+        if let Some(b) = backup_dir {
+            let _ = fs::remove_dir_all(&b);
+        }
+        installed.push(id);
+    }
+
+    Ok(installed)
+}
+
+pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry_res in WalkDir::new(src) {
+        let entry = entry_res.map_err(|e| {
+            H5pError::InvalidPackage(format!(
+                "Failed to read {}: {e}",
+                e.path().unwrap_or(src).display()
+            ))
+        })?;
+        let path = entry.path();
+        if path == src {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(src)
+            .map_err(|e| H5pError::InvalidPackage(e.to_string()))?;
+        let target = dst.join(rel);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target)?;
+        } else if entry.file_type().is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(path, &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Recursively finds sub-content library references inside `content.json`.

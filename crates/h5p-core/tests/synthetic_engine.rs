@@ -100,9 +100,10 @@ fn write_layer_library(root: &Path, id: &LibraryId, title: &str) -> InstalledLib
 #[test]
 fn synthetic_scan_counts_per_set() {
     let ws = synthetic_workspace(None);
-    assert!(ws.libraries.has_v128_overlay());
-    assert_eq!(ws.libraries.count(LibrarySet::Classic), 3);
-    assert_eq!(ws.libraries.count(LibrarySet::V128), 5);
+    let libs = ws.libraries();
+    assert!(libs.has_v128_overlay());
+    assert_eq!(libs.count(LibrarySet::Classic), 3);
+    assert_eq!(libs.count(LibrarySet::V128), 5);
 }
 
 #[test]
@@ -203,8 +204,9 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
 #[test]
 fn synthetic_version_resolution_exact_and_minor_fallback() {
     let ws = synthetic_workspace(None);
-    let v128_view = ws.libraries.merged_view(LibrarySet::V128, None);
-    let classic_view = ws.libraries.merged_view(LibrarySet::Classic, None);
+    let libs = ws.libraries();
+    let v128_view = libs.merged_view(LibrarySet::V128, None);
+    let classic_view = libs.merged_view(LibrarySet::Classic, None);
 
     assert_eq!(
         LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 0))
@@ -237,7 +239,8 @@ fn synthetic_version_resolution_exact_and_minor_fallback() {
 #[test]
 fn synthetic_dependencies_ordered_before_dependents() {
     let ws = synthetic_workspace(None);
-    let view = ws.libraries.merged_view(LibrarySet::V128, None);
+    let libs = ws.libraries();
+    let view = libs.merged_view(LibrarySet::V128, None);
 
     let main_11 = LibraryId::new("Test.Main", 1, 1);
     let dep_11 = LibraryId::new("Test.Dep", 1, 1);

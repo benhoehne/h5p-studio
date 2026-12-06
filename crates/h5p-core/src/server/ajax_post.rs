@@ -1,5 +1,5 @@
 use crate::libraries::LibraryStore;
-use crate::server::ajax::AjaxQuery;
+use crate::server::ajax::{build_content_type_cache_json, AjaxQuery};
 use crate::server::AppState;
 use crate::types::LibraryId;
 use axum::body::Bytes;
@@ -80,22 +80,194 @@ pub async fn handle_post_ajax(
                     .into_response(),
             }
         }
-        "filter" => {
-            let body_bytes = axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024)
-                .await
-                .unwrap_or_default();
-            let raw = String::from_utf8_lossy(&body_bytes);
-            let parsed = parse_form_pairs(&raw)
-                .into_iter()
-                .find(|(k, _)| k == "libraryParameters")
-                .and_then(|(_, v)| serde_json::from_str::<Value>(&v).ok())
-                .unwrap_or_else(|| json!({}));
-            Json(json!({ "success": true, "data": parsed })).into_response()
-        }
+        "library-upload" => handle_library_upload(state, session_id, req).await,
+        "library-install" | "get-content" => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "message": "This action is not available offline. Use Upload to install a local .h5p package.",
+                "errorCode": "OFFLINE_MODE"
+            })),
+        )
+            .into_response(),
+        "filter" => handle_filter(req).await,
         "set-finished" => Json(json!({ "success": true })).into_response(),
         _ => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": format!("Unsupported POST action: {action}")})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_filter(req: Request) -> Response {
+    let is_multipart = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("multipart/form-data"));
+
+    let parsed = if is_multipart {
+        let mut found = None;
+        if let Ok(mut mp) = Multipart::from_request(req, &()).await {
+            while let Ok(Some(field)) = mp.next_field().await {
+                if field.name() == Some("libraryParameters") {
+                    if let Ok(txt) = field.text().await {
+                        found = serde_json::from_str::<Value>(&txt).ok();
+                        break;
+                    }
+                }
+            }
+        }
+        found.unwrap_or_else(|| json!({}))
+    } else {
+        let body_bytes = axum::body::to_bytes(req.into_body(), 32 * 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let raw = String::from_utf8_lossy(&body_bytes);
+        parse_form_pairs(&raw)
+            .into_iter()
+            .find(|(k, _)| k == "libraryParameters")
+            .and_then(|(_, v)| serde_json::from_str::<Value>(&v).ok())
+            .unwrap_or_else(|| json!({}))
+    };
+
+    Json(json!({ "success": true, "data": parsed })).into_response()
+}
+
+async fn handle_library_upload(state: AppState, session_id: String, req: Request) -> Response {
+    let Ok(session_arc) = state.workspace.get_session(&session_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"success": false, "message": "Session not found"})),
+        )
+            .into_response();
+    };
+    let Ok(mut multipart) = Multipart::from_request(req, &()).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"success": false, "message": "Invalid multipart upload"})),
+        )
+            .into_response();
+    };
+
+    let tmp_dir = session_arc.read().tmp_dir();
+    if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"success": false, "message": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    let mut staged_h5p: Option<PathBuf> = None;
+    while let Ok(Some(mut field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "h5p" {
+            let part_path = tmp_dir.join(format!(".h5p-upload-{}.h5p", Uuid::new_v4().simple()));
+            let mut file = match tokio::fs::File::create(&part_path).await {
+                Ok(f) => f,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"success": false, "message": e.to_string()})),
+                    )
+                        .into_response();
+                }
+            };
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if let Err(e) = file.write_all(&chunk).await {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({"success": false, "message": e.to_string()})),
+                            )
+                                .into_response();
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"success": false, "message": e.to_string()})),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            if let Err(e) = file.flush().await {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"success": false, "message": e.to_string()})),
+                )
+                    .into_response();
+            }
+            staged_h5p = Some(part_path);
+        }
+    }
+
+    let Some(h5p_path) = staged_h5p else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"success": false, "message": "Missing h5p file field"})),
+        )
+            .into_response();
+    };
+
+    let state_clone = state.clone();
+    let sid_clone = session_id.clone();
+    let upload_path = h5p_path.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let (h5p_json, content_json, installed_ids) = state_clone
+            .workspace
+            .install_uploaded_h5p(&sid_clone, &upload_path)?;
+        let refreshed_view = Arc::clone(
+            &state_clone
+                .workspace
+                .get_session(&sid_clone)?
+                .read()
+                .library_view,
+        );
+        let content_types =
+            build_content_type_cache_json(&state_clone, &sid_clone, &refreshed_view);
+        Ok::<_, crate::error::H5pError>((h5p_json, content_json, content_types, installed_ids))
+    })
+    .await;
+
+    let _ = tokio::fs::remove_file(&h5p_path).await;
+
+    match res {
+        Ok(Ok((h5p_json, content_json, content_types, installed_ids))) => {
+            tracing::info!(
+                session_id = %session_id,
+                installed_count = installed_ids.len(),
+                "Uploaded H5P package processed"
+            );
+            Json(json!({
+                "success": true,
+                "data": {
+                    "h5p": h5p_json,
+                    "content": content_json,
+                    "contentTypes": content_types
+                }
+            }))
+            .into_response()
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(session_id = %session_id, error = %err, "Library upload rejected");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "success": false, "message": err.to_string() })),
+            )
+                .into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "message": err.to_string() })),
         )
             .into_response(),
     }

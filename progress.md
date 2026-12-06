@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-15` — Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — **COMPLETED** (on `wp-15-localization-and-manifest`)
-- **Branch:** `wp-15-localization-and-manifest` (from `main` at `dcc18cb`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-16`, `WP-20`–`WP-24` remaining).
-- **Current Point in Implementation:** `WP-15` complete and verified (28 offline tests + `integration_v128` pass). Last package in Phase 1 is **WP-16 (Library upload & local install — D16, D17)**, followed by Phase 2 (`WP-20`–`WP-24`).
+- **Active Phase:** Phase 2 — Native macOS Desktop UX & Multi-Window (`crates/app-tauri` + `ui/`)
+- **Active Work Package:** `WP-20` — Reliable dirty tracking (`D7`)
+- **Branch:** `wp-20-dirty-tracking` (from `main` after completing Phase 1 / `WP-16`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-20`–`WP-24` remaining).
+- **Current Point in Implementation:** Phase 1 100% complete (`WP-16` verified, merged, and pushed). Starting Phase 2 with `WP-20` (snapshot-based dirty tracking in `editor_bridge.js` + `ui/src/main.ts`).
 
 ---
 
@@ -30,16 +30,16 @@
 - [ ] **Phase 0.5 — Real-content verification**
   - [x] **WP-04** Automated protocol smoke tests — *completed (findings documented)*
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
-- [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
+- [x] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
   - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed, merged & pushed*
   - [x] **WP-11** Unused media pruning on save — *completed, merged & pushed*
   - [x] **WP-12** Server lockdown (`D9`) — *completed, merged & pushed*
   - [x] **WP-13** Non-blocking I/O (`D10`) — *completed, merged & pushed*
   - [x] **WP-14** Learner state resume (`D11`) — *completed, verified in app, merged & pushed*
-  - [x] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — *completed & verified*
-  - [ ] **WP-16** Library upload and local install (`D16`, `D17`) ← **NEXT UNBLOCKED**
+  - [x] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — *completed, merged & pushed*
+  - [x] **WP-16** Library upload and local install (`D16`, `D17`) — *completed, merged & pushed*
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
-  - [ ] **WP-20** Reliable dirty tracking (`D7`)
+  - [ ] **WP-20** Reliable dirty tracking (`D7`) ← **IN PROGRESS**
   - [ ] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`)
   - [ ] **WP-22** Multi-window document model (`D14`, `D18`)
   - [ ] **WP-23** Crash recovery *(blocked on Q7)*
@@ -208,6 +208,33 @@
 
 ---
 
+## Current Work Package: WP-16 — Library upload and local install (`D16`, `D17`)
+
+**Goal:** Support uploading `.h5p` packages via `action=library-upload` to install new/newer libraries atomically into the user overlay, enforce archive extraction limits, and provide clear offline errors for `library-install` and `get-content`.
+
+### Checklist
+
+- [x] **Step 1:** Enforce archive extraction limits (`MAX_ARCHIVE_ENTRIES = 20_000`, `MAX_ARCHIVE_FILE_BYTES = 1 GiB`, `MAX_ARCHIVE_TOTAL_BYTES = 2 GiB`) in `package.rs` (both header and streamed byte count).
+- [x] **Step 2:** Implement validated atomic library installation into `user_libraries_dir` (`<machineName>-<major>.<minor>` name match, patch version check, `.tmp` -> atomic rename, `addTo` warning log).
+- [x] **Step 3:** Make `WorkspaceManager`'s library store replaceable (`RwLock<Arc<LibraryStore>>`) with `rescan_libraries()` updating open sessions.
+- [x] **Step 4:** Wire `POST ?action=library-upload` (streaming multipart `h5p`, copying media into session `content/`, installing libraries, returning `{ success: true, data: { h5p, content, contentTypes } }`), multipart `action=filter`, and clear offline errors for `library-install` / `get-content`.
+- [x] **Step 5:** Add tests (`tests/library_upload.rs`) covering new library install + cache visibility, extraction limit rejection, folder-name mismatch rejection, interrupted install cleanup, and offline Hub responses.
+
+---
+
+## Current Work Package: WP-20 — Reliable dirty tracking (`D7`)
+
+**Goal:** Authoritatively detect unsaved changes by snapshotting `{ library, params, metadata }` from the editor without validation side effects, erring on the side of "dirty" when in doubt.
+
+### Checklist
+
+- [ ] **Step 1:** Verify `editor.getParams(true)` / `selector.getParams()` in `h5peditor-editor.js` and `h5peditor-library-selector.js` for visual side effects (validation marks).
+- [ ] **Step 2:** Add `h5p-request-snapshot` / `h5p-snapshot-response` message pair in `editor_bridge.js` returning `JSON.stringify({ library, params, metadata })` + timing (`durationMs`).
+- [ ] **Step 3:** Implement baseline settling (every 500 ms until 2 consecutive identical snapshots, max 10 tries), authoritative `isDirty()` (5 s timeout -> dirty), fast `input`/`change` dirty hint + 3 s focused polling updating both directions, and baseline reset on Save.
+- [ ] **Step 4:** Use `isDirty()` in `doNew` and `doOpenDialog`, verify builds & tests.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -315,6 +342,12 @@
   - `ui/src/main.ts`: passed `&lang=${encodeURIComponent(navigator.language || 'en')}` to editor and player URLs.
   - `crates/h5p-core/tests/{integration_v128.rs,localization.rs}` & `tests/data/editor/language/`: updated manifest test and added offline tests for `de`, `de-AT`, `fr`, `es-MX`, `pt-BR`, `xx` fallback, and disk override `it.json`.
   - All checks passed: `grep -rn 'language/en.js\|h5peditor-editor.js' crates/h5p-core/src` empty, `ui build` (`21.88 kB` JS, `2.61 kB` CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (28 passed, 11 ignored), `integration_v128 --include-ignored` (3 passed).
+  - Merged `wp-15-localization-and-manifest` into `main` and pushed (`30afb2b`).
+- **WP-16 Steps 1–5 (Completed — Phase 1 Finished!):**
+  - `crates/h5p-core/src/package.rs`: enforced `ExtractionLimits` (`MAX_ARCHIVE_ENTRIES = 20_000`, `MAX_ARCHIVE_FILE_BYTES = 1 GiB`, `MAX_ARCHIVE_TOTAL_BYTES = 2 GiB`) on both ZIP headers and streamed bytes; added `install_extracted_libraries` with folder-name validation, patch-version comparison, `addTo` warning log, and atomic `.tmp` -> rename into `user_libraries_dir`.
+  - `crates/h5p-core/src/session.rs`: switched `WorkspaceManager` library store to `RwLock<Arc<LibraryStore>>` with `libraries()`, `rescan_libraries()`, and `install_uploaded_h5p()`.
+  - `crates/h5p-core/src/server/{ajax.rs,ajax_post.rs,mod.rs}`: wired `POST ?action=library-upload` (streaming upload, installing libraries, copying uploaded media into session `content/`, returning updated `contentTypes`), multipart support in `action=filter`, and clear `OFFLINE_MODE` JSON errors for `library-install` / `get-content`.
+  - `crates/h5p-core/tests/library_upload.rs`: added 5 tests (new library install + cache visibility, folder mismatch rejection, extraction limits, failed install leaves no visible folder, offline Hub actions); all 33 offline tests + `integration_v128` passed with zero warnings.
 
 ---
 

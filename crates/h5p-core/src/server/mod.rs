@@ -239,7 +239,7 @@ async fn serve_library_file(
     let Some(lib_id) = LibraryId::parse(&first) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let view = state.workspace.libraries.prepared_view(LibrarySet::V128);
+    let view = state.workspace.libraries().prepared_view(LibrarySet::V128);
     let resolved_path =
         LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(&rest).ok());
     serve_file_with_ranges(resolved_path, req).await
