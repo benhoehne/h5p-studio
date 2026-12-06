@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 4 — Packaging & macOS Distribution (`WP-40` Bundling)
-- **Active Work Package:** `WP-40` — Self-contained `H5P Studio.app` and `.dmg`
-- **Branch:** `wp-40-bundling` (from `main` after `WP-24f`)
-- **Target Scope:** Finish `WP-40` bundling first (delivering the first `.dmg` for manual QA), then Phase 3 (`WP-30` Exporter design doc).
-- **Current Point in Implementation:** `WP-24f` (xAPI Event Inspector) and v128-only app/UI cleanup completed, verified, merged, and pushed (`45` offline workspace tests green). Starting `WP-40` (`@tauri-apps/cli`, v128-only `bundle.resources`, macOS `.icns` icon generation, `.app`/`.dmg` build & standalone verification).
+- **Active Phase:** Phase 3 — Native SCORM 1.2 + Standalone HTML Exporter (`WP-30` Design Document)
+- **Active Work Package:** `WP-30` — Exporter design (`docs/exporter-design.md`, no exporter code yet)
+- **Branch:** `wp-30-exporter-design` (from `main` after completing `WP-40`)
+- **Target Scope:** Complete `WP-30` design doc for owner review before writing exporter code (`WP-31`–`WP-34`).
+- **Current Point in Implementation:** `WP-40` complete (`H5P Studio.app` 41.52 MiB + `H5P Studio_0.1.0_aarch64.dmg` 14.08 MiB built, verified standalone with repo `assets/` renamed, merged & pushed). Starting `WP-30`.
 
 ---
 
@@ -300,11 +300,23 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Add `@tauri-apps/cli` (v2) to `devDependencies` in `ui/package.json`.
-- [ ] **Step 2:** Verify working directory & `beforeBuildCommand` for Tauri CLI (`crates/app-tauri/tauri.conf.json`) and document the exact build command in `README.md`.
-- [ ] **Step 3:** Configure `bundle.resources` to bundle only `v128` assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml` — no `libraries/` classic).
-- [ ] **Step 4:** Generate full macOS `.icns` + PNG icon set into `crates/app-tauri/icons/` and wire `bundle.icon`.
-- [ ] **Step 5:** Build `.app` and `.dmg`, verify `Contents/Resources/assets/h5p/core/js/h5p.js` (and absence of classic `libraries/`), report `.app`/`.dmg` sizes, and test standalone startup with `H5P_STUDIO_ASSETS_DIR` unset and repo `assets/` temporarily renamed.
+- [x] **Step 1:** Add `@tauri-apps/cli` (v2) to `devDependencies` in `ui/package.json`.
+- [x] **Step 2:** Verify working directory & `beforeBuildCommand` for Tauri CLI (`crates/app-tauri/tauri.conf.json` uses `npm --prefix ../ui run build`) and document the exact build command in `README.md`.
+- [x] **Step 3:** Configure `bundle.resources` to bundle only `v128` assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml` — no `libraries/` classic).
+- [x] **Step 4:** Generate full macOS `.icns` + PNG icon set into `crates/app-tauri/icons/` and wire `bundle.icon`.
+- [x] **Step 5:** Build `.app` (41.52 MiB) and `.dmg` (14.08 MiB), verify `Contents/Resources/assets/h5p/core/js/h5p.js` (and absence of classic `libraries/`), and confirm standalone startup with `H5P_STUDIO_ASSETS_DIR` unset and repo `assets/` renamed.
+
+---
+
+## Current Work Package: WP-30 — Exporter design (`docs/exporter-design.md`, no code)
+
+**Goal:** Inspect `/Volumes/LUCARIO/Github/h5p-export-cli`, run its existing build on copies of the 4 fixtures into a temp folder (read-only against that repo), and write `docs/exporter-design.md` with clear evidence tags (`[read from code]`, `[observed in reference output]`, `[assumed]`) and a proposed `WP-31`–`WP-34` breakdown.
+
+### Checklist
+
+- [ ] **Step 1:** Read `README.md`, `src/exporter.ts`, `src/core.ts`, `src/brand.ts`, `src/templates/`, and `vendor/` in `/Volumes/LUCARIO/Github/h5p-export-cli`.
+- [ ] **Step 2:** Produce reference output into a temp folder using `node build/src/cli.js --input <copy of 4 fixtures> --output <temp> --format both --core 1.28` (no writes into `h5p-export-cli`).
+- [ ] **Step 3:** Write `/Volumes/LUCARIO/Github/h5p-studio/docs/exporter-design.md` covering output layouts, CSS nesting preservation, SCORM/xAPI wrapper provenance & licenses, options (now vs later), structural comparison test strategy, unknowns, and `WP-31`–`WP-34` plan.
 
 ---
 
@@ -456,6 +468,12 @@
   - `crates/h5p-core/src/server/render.rs`: injected `H5P.externalDispatcher.on('xAPI', ...)` `postMessage` forwarder into player page.
   - `crates/app-tauri/src/{commands.rs,main.rs}` & `ui/{index.html,src/styles.css,src/main.ts}`: removed `Libraries` switcher and `switch_library_set`, locked app to `v128`, added collapsible `#xapi-panel` inspector in Preview/Split view with verb/result badges & expandable raw JSON.
   - Added tests in `tests/synthetic_engine.rs` (45 offline workspace tests passing, zero warnings).
+  - Merged `wp-24f-xapi-and-v128-only` into `main` and pushed (`9221876`).
+- **WP-40 Steps 1–5 (Completed):**
+  - Added `@tauri-apps/cli` (`2.13.0`) to `ui/package.json` (`devDependencies`), generated 1024×1024 master icon + macOS `.icns`/`.ico`/retina PNGs into `crates/app-tauri/icons/`.
+  - Updated `crates/app-tauri/tauri.conf.json`: fixed `beforeDevCommand`/`beforeBuildCommand` to `npm --prefix ../ui run ...` (Tauri executes from `crates/`), configured `bundle.icon`, and mapped `bundle.resources` strictly to v128 assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml`, excluding classic `libraries/`).
+  - Built `target/release/bundle/macos/H5P Studio.app` (**41.52 MiB**) and `target/release/bundle/dmg/H5P Studio_0.1.0_aarch64.dmg` (**14.08 MiB**) via `(cd crates/app-tauri && CI=true ../../ui/node_modules/.bin/tauri build)`.
+  - Verified `Contents/Resources/assets/h5p/core/js/h5p.js`, absence of `libraries/`, and clean standalone startup with `H5P_STUDIO_ASSETS_DIR` unset and repo `assets/` renamed. Documented command in `README.md`.
 
 ---
 
