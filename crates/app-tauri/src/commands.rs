@@ -33,7 +33,7 @@ pub struct StudioState {
 
 impl StudioState {
     pub fn current_library_set(&self) -> LibrarySet {
-        self.settings.lock().unwrap().library_set
+        LibrarySet::V128
     }
 
     pub fn saved_window_bounds(&self) -> Option<WindowBounds> {
@@ -344,11 +344,7 @@ pub async fn new_document(app: AppHandle, state: State<'_, StudioState>) -> Resu
 }
 
 #[tauri::command]
-pub async fn open_document_dialog(
-    app: AppHandle,
-    window: WebviewWindow,
-    library_set: LibrarySet,
-) -> Result<bool, String> {
+pub async fn open_document_dialog(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -366,7 +362,7 @@ pub async fn open_document_dialog(
     let path = file_path
         .into_path()
         .map_err(|e| format!("Selected file is not a local path: {e}"))?;
-    open_path_in_app(&app, Some(window.label()), path, library_set).await?;
+    open_path_in_app(&app, Some(window.label()), path, LibrarySet::V128).await?;
     Ok(true)
 }
 
@@ -516,19 +512,6 @@ pub async fn save_document_as_dialog(
         .map_err(|e| e.to_string())?;
     state.record_recent_and_refresh_menu(&app, &path);
     Ok(Some(summary))
-}
-
-#[tauri::command]
-pub fn switch_library_set(
-    window: WebviewWindow,
-    state: State<'_, StudioState>,
-    library_set: LibrarySet,
-) -> Result<DocumentSummary, String> {
-    let session_id = state.session_id_for_window(window.label())?;
-    state
-        .workspace
-        .set_library_set(&session_id, library_set)
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

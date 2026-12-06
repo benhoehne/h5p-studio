@@ -221,3 +221,108 @@ body {
 .status-msg.err {
   color: var(--err);
 }
+
+.pane-preview iframe {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.xapi-panel {
+  height: 230px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--border);
+  background: var(--surface);
+}
+
+.xapi-panel[hidden] {
+  display: none;
+}
+
+.xapi-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #f5f7fa;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.xapi-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.xapi-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  font-size: 11.5px;
+}
+
+.xapi-empty {
+  color: var(--muted);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+  padding: 12px 2px;
+}
+
+.xapi-item {
+  border-bottom: 1px solid #eef0f3;
+  padding: 5px 0;
+}
+
+.xapi-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.xapi-time {
+  color: var(--muted);
+}
+
+.xapi-verb {
+  background: #e8f1fb;
+  color: #0b4f9c;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.xapi-result {
+  background: #e8f5ec;
+  color: var(--ok);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.xapi-object {
+  color: var(--text);
+}
+
+.xapi-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.xapi-details pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  background: #f8f9fb;
+  border: 1px solid #e6e9ef;
+  border-radius: 4px;
+  overflow-x: auto;
+  font-size: 11px;
+  line-height: 1.35;
+}

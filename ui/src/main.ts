@@ -66,8 +66,137 @@ const $statusMsg = document.getElementById('status-msg') as HTMLElement;
 const $statusMeta = document.getElementById('status-meta') as HTMLElement;
 const $selLang = document.getElementById('sel-lang') as HTMLSelectElement;
 const $selWidth = document.getElementById('sel-width') as HTMLSelectElement;
-const $selLibset = document.getElementById('sel-libset') as HTMLSelectElement;
 const $splitDivider = document.getElementById('split-divider') as HTMLElement;
+const $btnToggleXapi = document.getElementById('btn-toggle-xapi') as HTMLButtonElement;
+const $xapiCount = document.getElementById('xapi-count') as HTMLElement;
+const $xapiPanel = document.getElementById('xapi-panel') as HTMLElement;
+const $xapiList = document.getElementById('xapi-list') as HTMLElement;
+
+let xapiEventCount = 0;
+
+function clearXapiLog() {
+  xapiEventCount = 0;
+  $xapiCount.textContent = '0';
+  $xapiList.innerHTML =
+    '<div class="xapi-empty">Interact with the preview to inspect live xAPI statements.</div>';
+}
+
+function appendXapiEvent(timestamp: number, statement: unknown) {
+  if (xapiEventCount === 0) {
+    $xapiList.innerHTML = '';
+  }
+  xapiEventCount += 1;
+  $xapiCount.textContent = String(xapiEventCount);
+
+  const stmt = (statement && typeof statement === 'object' ? statement : {}) as Record<
+    string,
+    unknown
+  >;
+  const verbObj = (stmt.verb && typeof stmt.verb === 'object' ? stmt.verb : {}) as Record<
+    string,
+    unknown
+  >;
+  const verbDisplay = (
+    verbObj.display && typeof verbObj.display === 'object' ? verbObj.display : {}
+  ) as Record<string, string>;
+  const verbId = typeof verbObj.id === 'string' ? verbObj.id : '';
+  const verbLabel =
+    verbDisplay['en-US'] ||
+    verbDisplay.en ||
+    Object.values(verbDisplay)[0] ||
+    verbId.split('/').pop() ||
+    'event';
+
+  const obj = (stmt.object && typeof stmt.object === 'object' ? stmt.object : {}) as Record<
+    string,
+    unknown
+  >;
+  const def = (obj.definition && typeof obj.definition === 'object'
+    ? obj.definition
+    : {}) as Record<string, unknown>;
+  const nameMap = (def.name && typeof def.name === 'object' ? def.name : {}) as Record<
+    string,
+    string
+  >;
+  const objName =
+    nameMap['en-US'] ||
+    nameMap.en ||
+    Object.values(nameMap)[0] ||
+    (typeof obj.id === 'string' ? obj.id : '');
+
+  const res = (stmt.result && typeof stmt.result === 'object' ? stmt.result : null) as Record<
+    string,
+    unknown
+  > | null;
+  const resultParts: string[] = [];
+  if (res) {
+    const score = (res.score && typeof res.score === 'object' ? res.score : null) as Record<
+      string,
+      number
+    > | null;
+    if (score && typeof score.raw === 'number') {
+      resultParts.push(
+        typeof score.max === 'number' ? `score ${score.raw}/${score.max}` : `score ${score.raw}`
+      );
+    }
+    if (typeof res.completion === 'boolean') {
+      resultParts.push(res.completion ? 'completed' : 'incomplete');
+    }
+    if (typeof res.success === 'boolean') {
+      resultParts.push(res.success ? 'passed' : 'failed');
+    }
+  }
+
+  const dt = new Date(timestamp || Date.now());
+  const timeText = dt.toTimeString().slice(0, 8) + '.' + String(dt.getMilliseconds()).padStart(3, '0');
+
+  const item = document.createElement('div');
+  item.className = 'xapi-item';
+
+  const row = document.createElement('div');
+  row.className = 'xapi-row';
+
+  const timeEl = document.createElement('span');
+  timeEl.className = 'xapi-time';
+  timeEl.textContent = timeText;
+  row.appendChild(timeEl);
+
+  const verbEl = document.createElement('span');
+  verbEl.className = 'xapi-verb';
+  verbEl.textContent = verbLabel;
+  row.appendChild(verbEl);
+
+  if (resultParts.length > 0) {
+    const resEl = document.createElement('span');
+    resEl.className = 'xapi-result';
+    resEl.textContent = resultParts.join(' · ');
+    row.appendChild(resEl);
+  }
+
+  if (objName) {
+    const objEl = document.createElement('span');
+    objEl.className = 'xapi-object';
+    objEl.textContent = objName;
+    row.appendChild(objEl);
+  }
+
+  item.appendChild(row);
+
+  const details = document.createElement('details');
+  details.className = 'xapi-details';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Statement JSON';
+  const pre = document.createElement('pre');
+  pre.textContent = JSON.stringify(statement, null, 2);
+  details.appendChild(summary);
+  details.appendChild(pre);
+  item.appendChild(details);
+
+  $xapiList.prepend(item);
+  while ($xapiList.children.length > 200) {
+    $xapiList.lastElementChild?.remove();
+  }
+}
 
 function setStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
   $statusMsg.textContent = msg;
@@ -81,8 +210,7 @@ async function updateChrome() {
     ? currentDoc.sourcePath.split('/').pop() ?? currentDoc.title
     : currentDoc.title || 'Untitled H5P';
   $statusFile.textContent = `${dot}${currentDoc.sourcePath ?? name}`;
-  $statusMeta.textContent = `${currentDoc.mainLibrary ?? 'New content'} · ${currentDoc.librarySet} (${currentDoc.libraryCount} libs)`;
-  $selLibset.value = currentDoc.librarySet;
+  $statusMeta.textContent = `${currentDoc.mainLibrary ?? 'New content'} · Core 1.28 (${currentDoc.libraryCount} libs)`;
   try {
     await getCurrentWindow().setTitle(`${dot}${name} — H5P Studio`);
   } catch {
@@ -119,6 +247,7 @@ function loadSessionFrames(doc: DocumentSummary) {
   baselineSnapshot = null;
   baselineFailed = doc.dirty;
   baselineGeneration += 1;
+  clearXapiLog();
   const bust = Date.now();
   const lang = currentUiLang();
   $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}&lang=${lang}`;
@@ -288,8 +417,7 @@ async function doNew() {
 async function doOpenDialog() {
   try {
     setStatus('Opening…');
-    const libSet = ($selLibset.value as LibrarySet) || 'v128';
-    const opened = await invoke<boolean>('open_document_dialog', { librarySet: libSet });
+    const opened = await invoke<boolean>('open_document_dialog');
     setStatus(opened ? 'Opened document' : 'Open canceled', opened ? 'ok' : '');
   } catch (err) {
     setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
@@ -330,9 +458,13 @@ async function doSave(forceSaveAs = false): Promise<boolean> {
 }
 
 window.addEventListener('message', (ev) => {
-  if (ev.source !== $frameEditor.contentWindow) return;
   const msg = ev.data;
   if (!msg || typeof msg !== 'object') return;
+  if (ev.source === $framePreview.contentWindow && msg.type === 'h5p-xapi-event') {
+    appendXapiEvent(typeof msg.timestamp === 'number' ? msg.timestamp : Date.now(), msg.statement);
+    return;
+  }
+  if (ev.source !== $frameEditor.contentWindow) return;
   if (msg.type === 'h5p-editor-ready') {
     $frameEditor.contentWindow?.postMessage(
       { type: 'h5p-set-width', width: $selWidth.value },
@@ -404,6 +536,17 @@ async function init() {
     });
   });
 
+  $btnToggleXapi.addEventListener('click', () => {
+    const nextHidden = !$xapiPanel.hidden;
+    $xapiPanel.hidden = nextHidden;
+    $btnToggleXapi.classList.toggle('active', !nextHidden);
+  });
+  document.getElementById('btn-clear-xapi')?.addEventListener('click', () => clearXapiLog());
+  document.getElementById('btn-close-xapi')?.addEventListener('click', () => {
+    $xapiPanel.hidden = true;
+    $btnToggleXapi.classList.remove('active');
+  });
+
   $selLang.addEventListener('change', async () => {
     const lang = $selLang.value;
     void invoke('update_settings', { patch: { editorLanguage: lang } });
@@ -419,17 +562,6 @@ async function init() {
       '*'
     );
     void invoke('update_settings', { patch: { editorWidth: $selWidth.value } });
-  });
-
-  $selLibset.addEventListener('change', async () => {
-    if (!currentDoc) return;
-    const nextSet = $selLibset.value as LibrarySet;
-    void invoke('update_settings', { patch: { librarySet: nextSet } });
-    currentDoc = await invoke<DocumentSummary>('switch_library_set', {
-      librarySet: nextSet,
-    });
-    setStatus(`Switched library layer to ${nextSet} (0 ms, zero-copy)`, 'ok');
-    loadSessionFrames(currentDoc);
   });
 
   // Draggable split-view divider (24e)
@@ -495,7 +627,6 @@ async function init() {
   if (boot.settings) {
     $selWidth.value = boot.settings.editorWidth || '1240px';
     $selLang.value = boot.settings.editorLanguage || 'auto';
-    $selLibset.value = boot.settings.librarySet || 'v128';
     currentSplitRatio = applySplitRatio(boot.settings.splitRatio ?? 0.5);
   }
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');

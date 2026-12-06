@@ -222,11 +222,12 @@ pub async fn render_player(
     let integration_json =
         escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
     let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "player");
+    let xapi_script = r#"<script>(function(){function attach(){if(!window.H5P||!window.H5P.externalDispatcher)return false;window.H5P.externalDispatcher.on('xAPI',function(ev){try{if(window.parent&&window.parent!==window){var stmt=ev&&ev.data&&ev.data.statement?ev.data.statement:(ev&&ev.data?ev.data:null);window.parent.postMessage({type:'h5p-xapi-event',timestamp:Date.now(),statement:stmt},'*');}}catch(_){}});return true;}if(!attach()){window.addEventListener('DOMContentLoaded',function(){attach();});}})();</script>"#;
 
     Html(format!(
         "<!doctype html><html class=\"h5p-iframe\" lang=\"{lang}\"><head><meta charset=\"utf-8\">\
         {reporter_script}{style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
-        <script>window.H5PIntegration={integration_json};</script>{script_tags}</head>\
+        <script>window.H5PIntegration={integration_json};</script>{script_tags}{xapi_script}</head>\
         <body><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></body></html>"
     ))
     .into_response()

@@ -26,7 +26,11 @@ pub struct LibraryStore {
 
 impl LibraryStore {
     pub fn scan(paths: &H5pAssetPaths) -> Result<Self> {
-        let classic = scan_dir(&paths.classic_libraries_dir)?;
+        let classic = if paths.classic_libraries_dir.is_dir() {
+            scan_dir(&paths.classic_libraries_dir)?
+        } else {
+            HashMap::new()
+        };
         let v128_overlay = match &paths.v128_libraries_dir {
             Some(dir) if dir.is_dir() => scan_dir(dir)?,
             _ => HashMap::new(),

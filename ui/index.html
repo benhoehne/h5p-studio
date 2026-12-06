@@ -40,13 +40,6 @@
             <option value="100%">Full</option>
           </select>
         </label>
-        <label class="select-wrap" title="Active H5P library layer">
-          <span>Libraries</span>
-          <select id="sel-libset">
-            <option value="v128">Core 1.28 (v128)</option>
-            <option value="classic">Classic</option>
-          </select>
-        </label>
       </div>
     </header>
 
@@ -65,11 +58,26 @@
         <div class="preview-bar">
           <span>Live Preview (Core 1.28)</span>
           <div class="preview-actions">
+            <button id="btn-toggle-xapi" class="btn small" title="Toggle xAPI Event Inspector">
+              xAPI (<span id="xapi-count">0</span>)
+            </button>
             <button id="btn-refresh-preview" class="btn small">Refresh Preview</button>
             <button id="btn-reset-state" class="btn small">Reset Learner State</button>
           </div>
         </div>
         <iframe id="frame-preview" title="H5P Preview"></iframe>
+        <aside id="xapi-panel" class="xapi-panel" hidden>
+          <div class="xapi-header">
+            <strong>xAPI Event Inspector</strong>
+            <div class="xapi-actions">
+              <button id="btn-clear-xapi" class="btn small">Clear</button>
+              <button id="btn-close-xapi" class="btn small">Hide</button>
+            </div>
+          </div>
+          <div id="xapi-list" class="xapi-list">
+            <div class="xapi-empty">Interact with the preview to inspect live xAPI statements.</div>
+          </div>
+        </aside>
       </section>
     </main>
 

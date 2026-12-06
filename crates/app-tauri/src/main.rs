@@ -232,7 +232,6 @@ fn main() {
             commands::apply_preview_state,
             commands::save_document,
             commands::save_document_as_dialog,
-            commands::switch_library_set,
             commands::set_dirty,
             commands::reset_learner_state,
             commands::list_recoverable,

@@ -450,4 +450,27 @@ async fn player_and_editor_pages_include_client_error_reporter() {
     assert!(editor_html.contains("unhandledrejection"));
     assert!(editor_html.contains("keepalive:true"));
     assert!(editor_html.contains("reportInnerError"));
+    assert!(player_html.contains("externalDispatcher"));
+    assert!(player_html.contains("h5p-xapi-event"));
+}
+
+#[test]
+fn discover_and_scan_succeed_with_v128_libraries_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("assets/h5p");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    h5p_core::package::copy_dir_recursive(&src.join("core"), &root.join("core")).unwrap();
+    h5p_core::package::copy_dir_recursive(&src.join("editor"), &root.join("editor")).unwrap();
+    h5p_core::package::copy_dir_recursive(
+        &src.join("libraries-v128"),
+        &root.join("libraries-v128"),
+    )
+    .unwrap();
+    assert!(!root.join("libraries").exists());
+
+    let discovered = H5pAssetPaths::discover(&[root], None).expect("v128-only discover");
+    let manifest = CoreAssetManifest::embedded_v128().unwrap();
+    let ws = WorkspaceManager::new(discovered, manifest).expect("v128-only workspace");
+    assert!(ws.libraries().has_v128_overlay());
+    assert!(ws.libraries().count(LibrarySet::V128) >= 2);
 }

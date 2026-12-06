@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 2 — **COMPLETED** (v0.1 target scope reached!)
-- **Active Work Package:** `WP-24` — Settings persistence and macOS polish (`24a`–`24e`) — **COMPLETED**
-- **Branch:** `main` (all Phase 0.1, Phase 0.5 automated, Phase 1, and Phase 2 branches merged and pushed)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-01`–`WP-04`, `WP-10`–`WP-16`, `WP-20`–`WP-24`).
-- **Current Point in Implementation:** All automated work through the end of Phase 2 is implemented, verified, merged, and pushed (`44` offline workspace tests + `integration_v128` + `media_pruning` + release binary green). Ready for owner manual WKWebView QA (`WP-05` + Phase 2 interactive checks) and decision on optional items (`24f` xAPI inspector, Phase 3 Exporter, Phase 4 Bundling).
+- **Active Phase:** Phase 4 — Packaging & macOS Distribution (`WP-40` Bundling)
+- **Active Work Package:** `WP-40` — Self-contained `H5P Studio.app` and `.dmg`
+- **Branch:** `wp-40-bundling` (from `main` after `WP-24f`)
+- **Target Scope:** Finish `WP-40` bundling first (delivering the first `.dmg` for manual QA), then Phase 3 (`WP-30` Exporter design doc).
+- **Current Point in Implementation:** `WP-24f` (xAPI Event Inspector) and v128-only app/UI cleanup completed, verified, merged, and pushed (`45` offline workspace tests green). Starting `WP-40` (`@tauri-apps/cli`, v128-only `bundle.resources`, macOS `.icns` icon generation, `.app`/`.dmg` build & standalone verification).
 
 ---
 
@@ -290,7 +290,21 @@
 - [x] **24c Recent files:** Track up to 10 paths in `settings.json`, rebuild File > Open Recent submenu dropping missing paths, wire clicks to `open_path_in_app` + Clear Menu.
 - [x] **24d Drag and drop:** Handle Tauri 2 `WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })` to open dropped `.h5p` files through `open_path_in_app`.
 - [x] **24e Split view divider:** Add draggable divider between editor and preview panes in CSS + TypeScript (with pointer capture, iframe pointer-events shield during drag, and `splitRatio` persistence).
-- [ ] **24f xAPI inspector (optional):** Deferred for owner decision at end of Phase 2.
+- [x] **24f xAPI inspector + v128-only cleanup:** Forwarded `H5P.externalDispatcher` `xAPI` events from `render_player` via `postMessage`, added collapsible `#xapi-panel` inspector in Preview/Split view, removed the `Libraries` switcher from UI and locked `app-tauri` to `v128`, and updated `H5pAssetPaths::discover` + `LibraryStore::scan` to succeed when only `libraries-v128/` is bundled.
+
+---
+
+## Current Work Package: WP-40 — Self-contained `H5P Studio.app` and `.dmg` bundling
+
+**Goal:** Produce a self-contained macOS `H5P Studio.app` and `.dmg` bundling only `v128` runtime assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml`) with full macOS icons, documented build command, and standalone launch verification.
+
+### Checklist
+
+- [ ] **Step 1:** Add `@tauri-apps/cli` (v2) to `devDependencies` in `ui/package.json`.
+- [ ] **Step 2:** Verify working directory & `beforeBuildCommand` for Tauri CLI (`crates/app-tauri/tauri.conf.json`) and document the exact build command in `README.md`.
+- [ ] **Step 3:** Configure `bundle.resources` to bundle only `v128` assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml` — no `libraries/` classic).
+- [ ] **Step 4:** Generate full macOS `.icns` + PNG icon set into `crates/app-tauri/icons/` and wire `bundle.icon`.
+- [ ] **Step 5:** Build `.app` and `.dmg`, verify `Contents/Resources/assets/h5p/core/js/h5p.js` (and absence of classic `libraries/`), report `.app`/`.dmg` sizes, and test standalone startup with `H5P_STUDIO_ASSETS_DIR` unset and repo `assets/` temporarily renamed.
 
 ---
 
@@ -436,6 +450,12 @@
   - `crates/app-tauri/src/{windows.rs,menu.rs,commands.rs,main.rs}`: restores/saves window bounds across windows (`24b`), dynamic `File > Open Recent` submenu + `Clear Menu` (`24c`), `WindowEvent::DragDrop(DragDropEvent::Drop)` handler for `.h5p` files (`24d`), and `update_settings` IPC command.
   - `ui/{index.html,src/styles.css,src/main.ts}`: added language selector (`Auto/EN/DE/FR/ES`), persisted settings application, and draggable `#split-divider` (`24e`) with iframe pointer-event shield and persisted split ratio.
   - Final verification: `npm --prefix ui run build` (24.72 kB JS, 2.97 kB CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test --workspace` (44 passed, 0 failed, 11 ignored), `integration_v128 --include-ignored` (3 passed), `media_pruning --include-ignored` (3 passed), and `cargo build --release -p h5p-studio-app` (14 MB binary) all green.
+  - Merged `wp-24-settings-and-polish` into `main` and pushed (`a0c75b2`, `1df82cc`).
+- **WP-24f + v128-only cleanup (Completed):**
+  - `crates/h5p-core/src/{manifest.rs,libraries.rs}`: allowed `H5pAssetPaths::discover` & `LibraryStore::scan` to succeed when only `libraries-v128/` is present (preparing for v128-only `.app` bundling per Q1).
+  - `crates/h5p-core/src/server/render.rs`: injected `H5P.externalDispatcher.on('xAPI', ...)` `postMessage` forwarder into player page.
+  - `crates/app-tauri/src/{commands.rs,main.rs}` & `ui/{index.html,src/styles.css,src/main.ts}`: removed `Libraries` switcher and `switch_library_set`, locked app to `v128`, added collapsible `#xapi-panel` inspector in Preview/Split view with verb/result badges & expandable raw JSON.
+  - Added tests in `tests/synthetic_engine.rs` (45 offline workspace tests passing, zero warnings).
 
 ---
 
