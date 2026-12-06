@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 3 — Native SCORM 1.2 + Standalone HTML Exporter (`WP-30` Design Document)
-- **Active Work Package:** `WP-30` — Exporter design (`docs/exporter-design.md`, no exporter code yet)
-- **Branch:** `wp-30-exporter-design` (from `main` after completing `WP-40`)
-- **Target Scope:** Complete `WP-30` design doc for owner review before writing exporter code (`WP-31`–`WP-34`).
-- **Current Point in Implementation:** `WP-40` complete (`H5P Studio.app` 41.52 MiB + `H5P Studio_0.1.0_aarch64.dmg` 14.08 MiB built, verified standalone with repo `assets/` renamed, merged & pushed). Starting `WP-30`.
+- **Active Phase:** Phase 3 — Native SCORM 1.2 + Standalone HTML Exporter (`WP-30` Design Complete — awaiting owner sign-off)
+- **Active Work Package:** `WP-30` — Exporter design (`docs/exporter-design.md`) — **COMPLETED**
+- **Branch:** `main` (all completed work packages merged and pushed)
+- **Target Scope:** `WP-24f`, `WP-40` (`.app` + `.dmg`), and `WP-30` (`docs/exporter-design.md`) complete. Ready for owner's `.dmg` manual QA and `WP-30` design sign-off before implementing `WP-31`–`WP-34`.
+- **Current Point in Implementation:** `docs/exporter-design.md` written from read-only analysis + reference `--core 1.28` run of `h5p-export-cli` across all 4 fixtures. Waiting on owner review of `docs/exporter-design.md` and `.dmg` QA results.
 
 ---
 
@@ -43,12 +43,13 @@
   - [x] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) — *completed, merged & pushed*
   - [x] **WP-22** Multi-window document model (`D14`, `D18`) — *completed, merged & pushed*
   - [x] **WP-23** Crash recovery — *completed, merged & pushed*
-  - [x] **WP-24** Settings persistence and macOS polish (`24a`–`24e`) — *completed, merged & pushed* *(optional `24f` xAPI inspector deferred for owner decision)*
+  - [x] **WP-24** Settings persistence and macOS polish (`24a`–`24f` + v128-only UI) — *completed, merged & pushed*
 - [ ] **Phase 3 — Core 1.28-Safe Exporter & CLI**
-  - [ ] **WP-30** Exporter design
-  - [ ] **WP-31–WP-34** HTML/SCORM export, CLI, export dialog
+  - [x] **WP-30** Exporter design (`docs/exporter-design.md`) — *completed, merged & pushed (awaiting owner sign-off)*
+  - [ ] **WP-31–WP-34** HTML/SCORM export, export dialog, golden suite/CLI *(pending `WP-30` review)*
 - [ ] **Phase 4 — Standalone Packaging & Cross-Platform Expansion**
-  - [ ] **WP-40–WP-42** Bundling, signing/notarization, cross-platform CI
+  - [x] **WP-40** Self-contained `H5P Studio.app` + `.dmg` bundling — *completed, merged & pushed*
+  - [ ] **WP-41–WP-42** Signing/notarization, cross-platform CI
 
 ---
 
@@ -314,9 +315,9 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Read `README.md`, `src/exporter.ts`, `src/core.ts`, `src/brand.ts`, `src/templates/`, and `vendor/` in `/Volumes/LUCARIO/Github/h5p-export-cli`.
-- [ ] **Step 2:** Produce reference output into a temp folder using `node build/src/cli.js --input <copy of 4 fixtures> --output <temp> --format both --core 1.28` (no writes into `h5p-export-cli`).
-- [ ] **Step 3:** Write `/Volumes/LUCARIO/Github/h5p-studio/docs/exporter-design.md` covering output layouts, CSS nesting preservation, SCORM/xAPI wrapper provenance & licenses, options (now vs later), structural comparison test strategy, unknowns, and `WP-31`–`WP-34` plan.
+- [x] **Step 1:** Read `README.md`, `src/exporter.ts`, `src/core.ts`, `src/brand.ts`, `src/templates/`, and `vendor/` in `/Volumes/LUCARIO/Github/h5p-export-cli`.
+- [x] **Step 2:** Produce reference output into a temp folder using `node build/src/cli.js --input <copy of 4 fixtures> --output <temp> --format both --core 1.28` (all 4 fixtures exported cleanly; no writes into `h5p-export-cli`).
+- [x] **Step 3:** Write `/Volumes/LUCARIO/Github/h5p-studio/docs/exporter-design.md` covering output layouts, CSS nesting preservation, SCORM/xAPI wrapper provenance & licenses, options (now vs later), structural comparison test strategy, unknowns, and `WP-31`–`WP-34` plan.
 
 ---
 
@@ -474,6 +475,11 @@
   - Updated `crates/app-tauri/tauri.conf.json`: fixed `beforeDevCommand`/`beforeBuildCommand` to `npm --prefix ../ui run ...` (Tauri executes from `crates/`), configured `bundle.icon`, and mapped `bundle.resources` strictly to v128 assets (`core/`, `editor/`, `libraries-v128/`, `core-1.28.toml`, excluding classic `libraries/`).
   - Built `target/release/bundle/macos/H5P Studio.app` (**41.52 MiB**) and `target/release/bundle/dmg/H5P Studio_0.1.0_aarch64.dmg` (**14.08 MiB**) via `(cd crates/app-tauri && CI=true ../../ui/node_modules/.bin/tauri build)`.
   - Verified `Contents/Resources/assets/h5p/core/js/h5p.js`, absence of `libraries/`, and clean standalone startup with `H5P_STUDIO_ASSETS_DIR` unset and repo `assets/` renamed. Documented command in `README.md`.
+  - Merged `wp-40-bundling` into `main` and pushed (`7ab4720`).
+- **WP-30 Steps 1–3 (Completed — Design Ready for Owner Review):**
+  - Read `/Volumes/LUCARIO/Github/h5p-export-cli` (`README.md`, `src/{exporter,core,brand}.ts`, `src/templates/{scorm,simple}.ts`, `vendor/scorm-client/*`, and `@lumieducation/h5p-html-exporter` internals) strictly read-only.
+  - Ran `node build/src/cli.js --input <temp copy of 4 fixtures> --output <temp> --format both --core 1.28` — all 4 fixtures exported cleanly with exit code 0.
+  - Authored `/Volumes/LUCARIO/Github/h5p-studio/docs/exporter-design.md` with explicit `[read from code]`, `[observed in reference output]`, and `[assumed]` provenance markers plus proposed `WP-31`–`WP-34` breakdown.
 
 ---
 
