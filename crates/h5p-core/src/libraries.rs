@@ -88,9 +88,9 @@ impl LibraryStore {
             .max_by_key(|lib| (lib.id.minor_version, lib.meta.patch_version))
     }
 
-    pub fn latest_by_machine<'a>(
-        view: &'a HashMap<LibraryId, InstalledLibrary>,
-    ) -> Vec<&'a InstalledLibrary> {
+    pub fn latest_by_machine(
+        view: &HashMap<LibraryId, InstalledLibrary>,
+    ) -> Vec<&InstalledLibrary> {
         let mut best: HashMap<&str, &InstalledLibrary> = HashMap::new();
         for lib in view.values() {
             let key = lib.id.machine_name.as_str();

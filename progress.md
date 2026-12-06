@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 0.1 — Make Phase 0 true (moving to Phase 0.5 / Phase 1 or WP-03 pending Q6)
-- **Active Work Package:** `WP-02` — Self-contained assets, fixtures and honest tests (`D2`, `D3`) — **COMPLETED**
-- **Branch:** `wp-02-assets-fixtures-tests` (merged locally into `main`, not pushed)
-- **Current Point in Implementation:** `WP-01` and `WP-02` are complete and verified. Next unblocked work packages: **WP-04** (Automated protocol smoke tests) and **WP-10** (Save integrity). **WP-03** (CI & observability) is waiting on owner decision **Q6** (installing `rustfmt`/`clippy`).
+- **Active Phase:** Phase 0.1 — Make Phase 0 true
+- **Active Work Package:** `WP-03` — CI and observability (`D3`, `D20`)
+- **Branch:** `wp-03-ci-and-observability` (from `main`)
+- **Current Point in Implementation:** Automated implementation and verification of `WP-03` (Steps 1–7) are complete on branch `wp-03-ci-and-observability`. Awaiting Step 8 (Needs a person): push branch to verify GitHub Actions CI is green, and verify terminal warning logs on an intentionally broken asset/script in the app.
 
 ---
 
@@ -12,12 +12,12 @@
 - [ ] **Phase 0.1 — Make Phase 0 true**
   - [x] **WP-01** Fix the UI entry point (`D1`, `D19`) — *completed & manually verified*
   - [x] **WP-02** Self-contained assets, fixtures and honest tests (`D2`, `D3`) — *completed & verified*
-  - [ ] **WP-03** CI and observability (`D3`, `D20`) *(blocked on Q6 for formatter/linter)*
+  - [ ] **WP-03** CI and observability (`D3`, `D20`) ← **IN PROGRESS**
 - [ ] **Phase 0.5 — Real-content verification**
-  - [ ] **WP-04** Automated protocol smoke tests ← **NEXT UNBLOCKED**
+  - [ ] **WP-04** Automated protocol smoke tests
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
-  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`) *(also unblocked)*
+  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`)
   - [ ] **WP-11** Unused media pruning on save
   - [ ] **WP-12** Server lockdown (`D9`)
   - [ ] **WP-13** Non-blocking I/O (`D10`)
@@ -74,6 +74,23 @@
 
 ---
 
+## Current Work Package: WP-03 — CI and observability (`D3`, `D20`)
+
+**Goal:** Every push is formatted, linted, built, and tested automatically in GitHub Actions, HTTP error responses are logged at `warn`, and JS errors from player/editor iframes are forwarded to the Rust log.
+
+### Checklist
+
+- [x] **Step 1:** Resolve Q6 (`rustup 1.29.3`, `rustfmt 1.8.0-stable`, `clippy 0.1.87` verified on `rustc 1.87.0`; GitHub Actions enabled).
+- [x] **Step 2:** Standalone formatting-only commit (`cargo fmt --all` → `d974817`).
+- [x] **Step 3:** Run `cargo clippy --workspace --all-targets -- -D warnings` and apply mechanical fixes (`libraries.rs`, `app-tauri/src/main.rs`).
+- [x] **Step 4:** Add `.github/workflows/ci.yml` targeting Apple Silicon macOS runner (`macos-14`).
+- [x] **Step 5:** Enable `tower-http` `trace` feature and add `TraceLayer::new_for_http()` (`debug`) + `warn` logging with method/path for status >= 400.
+- [x] **Step 6:** Add `POST /h5p/client-log/{session_id}` (8 KB limit, `tracing::warn!`, `204`) and inline JS error reporters for player, editor host, and editor inner iframe (`editor_bridge.js`).
+- [x] **Step 7:** Add automated tests (204 on valid log, >8 KB rejection, reporter script present in player & editor pages) and run full verification suite.
+- [ ] **Step 8 (Needs a person — current gate):** Push branch `wp-03-ci-and-observability` to confirm CI green on GitHub Actions, and verify terminal warning logs on a broken asset/script in the app.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -109,11 +126,24 @@
   - `grep -rn '/Volumes/' crates ui/src scripts` → empty (0 matches).
   - With `H5P_STUDIO_ASSETS_DIR` unset and `assets/h5p/libraries` moved away: `cargo test -p h5p-core` passed (8 passed, 1 ignored), and `cargo test -p h5p-core -- --ignored` failed honestly naming `assets/h5p/libraries`. Restored `assets/h5p/libraries`.
   - With assets in place and `H5P_STUDIO_ASSETS_DIR` unset: `npm --prefix ui run build`, `cargo build --workspace`, and `cargo test -p h5p-core -- --include-ignored` (9 passed, 0 failed) all passed with zero warnings.
+- **WP-01 Carryover Manual Check & Defect Noted:**
+  - Owner verified Split View, Save As, `Cmd+1`/`2`/`3`, and `window.confirm` all work as expected.
+  - **Defect noted (outside WP-03 scope):** File → Open / Open… button opens the native modal and lets the user pick an `.h5p` file, but does not open it. Likely causes to investigate in a dedicated fix or WP-13/WP-21: `open_document_dialog` in `crates/app-tauri/src/commands.rs` uses `blocking_pick_file()` in an `async fn` and silently returns `Ok(None)` if `FilePath` is not `FilePath::Path(_)`, while `doOpenDialog()` in `ui/src/main.ts` has no `try/catch` (errors are swallowed silently).
+- **WP-03 Steps 1–7 (Completed):**
+  - Q6 resolved (`rustc 1.87.0`, `rustup 1.29.3`, `rustfmt 1.8.0-stable`, `clippy 0.1.87` verified); GitHub Actions enabled.
+  - Created branch `wp-03-ci-and-observability` and committed standalone formatting-only diff (`cargo fmt --all` → `d974817`).
+  - Fixed all 3 mechanical clippy warnings (`clippy::needless_lifetimes` in `crates/h5p-core/src/libraries.rs`; 2× `clippy::io_other_error` in `crates/app-tauri/src/main.rs`).
+  - Added `.github/workflows/ci.yml` targeting `macos-14` (Apple Silicon).
+  - Enabled `tower-http` `trace` feature in `Cargo.toml`; added `TraceLayer::new_for_http()` (`debug` level) and `log_error_responses` middleware (`tracing::warn!` with method, path, status for >= 400).
+  - Added `POST /h5p/client-log/{session_id}` (8 KB body limit, `tracing::warn!`, `204 No Content`) and inline JS `error` + `unhandledrejection` reporters in player page, editor host page, and editor inner iframe (`editor_bridge.js`).
+  - Added offline tests `client_log_route_accepts_valid_and_rejects_oversized_payloads` and `player_and_editor_pages_include_client_error_reporter` in `crates/h5p-core/tests/synthetic_engine.rs`.
+  - All checks passed: `npm --prefix ui run build`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (10 passed, 1 ignored), `cargo test -p h5p-core -- --include-ignored` (11 passed, 0 failed).
 
 ---
 
 ## Next Up
 
-- **Option A — WP-03 (CI & observability):** Needs answer to **Q6** (may `rustfmt` and `clippy` be installed, and how was Rust installed?).
-- **Option B — WP-04 (Automated protocol smoke tests):** Unblocked now (only needs WP-02).
-- **Option C — WP-10 (Save integrity — D4, D5, D6):** Unblocked now (only needs WP-02).
+1. **Finish WP-03 Step 8 (Needs a person):**
+   - Push `wp-03-ci-and-observability` to GitHub and verify the `CI` workflow turns green.
+   - Start `./target/debug/h5p-studio-app` (or rebuild release) from a terminal with an intentionally broken library folder in a temporary copy of `assets/h5p` (via `H5P_STUDIO_ASSETS_DIR`) and confirm warning logs appear for the failing URL / JS error.
+2. **After WP-03:** Proceed to **WP-04 (Automated protocol smoke tests)** and/or **WP-10 (Save integrity)**, and address the Open-dialog defect noted above.

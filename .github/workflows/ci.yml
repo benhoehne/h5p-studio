@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    name: Format, Lint, Build, and Test (macOS Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.87.0 with rustfmt and clippy
+        run: |
+          rustup toolchain install 1.87.0 --component rustfmt --component clippy
+          rustup default 1.87.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install and build UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run h5p-core offline tests
+        run: cargo test -p h5p-core

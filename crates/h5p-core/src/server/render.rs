@@ -21,6 +21,12 @@ fn escape_json_for_script(raw: &str) -> String {
     raw.replace("</", "<\\/")
 }
 
+fn client_error_reporter_script(session_id: &str, source: &str) -> String {
+    format!(
+        r#"<script>(function(){{var endpoint="/h5p/client-log/{session_id}";function send(msg,url,line){{try{{fetch(endpoint,{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{source:"{source}",message:String(msg||"Unknown error"),url:url?String(url):null,line:typeof line==="number"?line:null}}),keepalive:true}}).catch(function(){{}});}}catch(_){{}}}}window.__h5pReportClientError=send;window.addEventListener("error",function(e){{var targetUrl=e.target&&(e.target.src||e.target.href);var msg=e.message||(e.error&&e.error.message)||(targetUrl?"Failed to load "+targetUrl:"Script error");send(msg,e.filename||targetUrl||location.href,typeof e.lineno==="number"?e.lineno:null);}},true);window.addEventListener("unhandledrejection",function(e){{var r=e.reason;var m=r&&r.message?r.message:String(r||"Unhandled promise rejection");send(m,location.href,null);}});}})();</script>"#
+    )
+}
+
 pub async fn render_player(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -151,10 +157,11 @@ pub async fn render_player(
         .join("\n");
     let integration_json =
         escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
+    let reporter_script = client_error_reporter_script(&session_id, "player");
 
     Html(format!(
         "<!doctype html><html class=\"h5p-iframe\" lang=\"en\"><head><meta charset=\"utf-8\">\
-        {style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
+        {reporter_script}{style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
         <script>window.H5PIntegration={integration_json};</script>{script_tags}</head>\
         <body><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></body></html>"
     ))
@@ -274,10 +281,11 @@ pub async fn render_editor(
         "params": serde_json::to_string(&initial_params_obj).unwrap_or_else(|_| "{}".into())
     });
     let init_json = escape_json_for_script(&serde_json::to_string(&init_obj).unwrap_or_default());
+    let reporter_script = client_error_reporter_script(&session_id, "editor");
 
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-        {styles}<style>\
+        {reporter_script}{styles}<style>\
         html,body{{margin:0;padding:16px;background:#f6f7f9;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}}\
         #editor-root{{max-width:var(--editor-max-width,1240px);margin:0 auto;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:12px;}}\
         </style><script>window.H5PIntegration={integration_json};window.__H5P_STUDIO_INIT__={init_json};</script>\

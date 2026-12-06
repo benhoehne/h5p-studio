@@ -34,11 +34,11 @@ fn main() {
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
             let workspace = Arc::new(
                 WorkspaceManager::new(asset_paths, manifest)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?,
+                    .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
 
             let server = tauri::async_runtime::block_on(h5p_core::start_server(workspace.clone()))
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
 
             tracing::info!("Embedded H5P server listening on {}", server.base_url);
 

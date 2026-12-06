@@ -30,13 +30,54 @@
   const mountEl = document.getElementById('h5p-editor-mount');
 
   const editor = new H5PEditor.Editor(cfg.library, cfg.params, mountEl, function () {
+    const innerWin = this;
     window.parent.postMessage({ type: 'h5p-editor-ready' }, '*');
+    try {
+      const reportInnerError = function (msg, url, line) {
+        if (typeof window.__h5pReportClientError === 'function') {
+          window.__h5pReportClientError(msg, url, line);
+        } else {
+          fetch('/h5p/client-log/' + H5PEditor.contentId, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              source: 'editor',
+              message: String(msg || 'Unknown error'),
+              url: url ? String(url) : null,
+              line: typeof line === 'number' ? line : null,
+            }),
+            keepalive: true,
+          }).catch(function () {});
+        }
+      };
+      innerWin.addEventListener(
+        'error',
+        function (e) {
+          var targetUrl = e.target && (e.target.src || e.target.href);
+          var msg =
+            e.message ||
+            (e.error && e.error.message) ||
+            (targetUrl ? 'Failed to load ' + targetUrl : 'Script error');
+          reportInnerError(
+            msg,
+            e.filename || targetUrl || innerWin.location.href,
+            typeof e.lineno === 'number' ? e.lineno : null
+          );
+        },
+        true
+      );
+      innerWin.addEventListener('unhandledrejection', function (e) {
+        var r = e.reason;
+        var m = r && r.message ? r.message : String(r || 'Unhandled promise rejection');
+        reportInnerError(m, innerWin.location.href, null);
+      });
+    } catch (_) {}
     try {
       const notifyDirty = function () {
         window.parent.postMessage({ type: 'h5p-editor-dirty' }, '*');
       };
-      this.document.addEventListener('input', notifyDirty, true);
-      this.document.addEventListener('change', notifyDirty, true);
+      innerWin.document.addEventListener('input', notifyDirty, true);
+      innerWin.document.addEventListener('change', notifyDirty, true);
     } catch (_) {}
   });
 

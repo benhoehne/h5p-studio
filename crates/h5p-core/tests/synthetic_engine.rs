@@ -331,3 +331,108 @@ async fn synthetic_create_apply_save_reopen_round_trip() {
     let reopened_content = reopened_session.read().content_json.clone();
     assert_eq!(reopened_content, expected_content);
 }
+
+#[tokio::test]
+async fn client_log_route_accepts_valid_and_rejects_oversized_payloads() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let ws = Arc::new(synthetic_workspace(None));
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let app = h5p_core::server::build_router(ws);
+
+    let ok_body = serde_json::to_vec(&json!({
+        "source": "player",
+        "message": "ReferenceError: boom",
+        "url": "http://127.0.0.1/view/player/test",
+        "line": 42
+    }))
+    .unwrap();
+    let ok_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/h5p/client-log/{}", doc.session_id))
+        .header("content-type", "application/json")
+        .body(Body::from(ok_body))
+        .unwrap();
+    let ok_res = app.clone().oneshot(ok_req).await.unwrap();
+    assert_eq!(ok_res.status(), StatusCode::NO_CONTENT);
+
+    // Body exceeding the 8 KB limit must be rejected
+    let big_msg = "x".repeat(9 * 1024);
+    let big_body = serde_json::to_vec(&json!({
+        "source": "editor",
+        "message": big_msg,
+        "url": "http://127.0.0.1/view/editor/test",
+        "line": 1
+    }))
+    .unwrap();
+    let big_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/h5p/client-log/{}", doc.session_id))
+        .header("content-type", "application/json")
+        .body(Body::from(big_body))
+        .unwrap();
+    let big_res = app.oneshot(big_req).await.unwrap();
+    assert_eq!(big_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn player_and_editor_pages_include_client_error_reporter() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Method, Request, StatusCode};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let ws = Arc::new(synthetic_workspace(None));
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "Test.Main 1.1".into(),
+            params: json!({ "text": "Hello" }),
+            metadata: json!({ "title": "Reporter Check" }),
+        },
+    )
+    .unwrap();
+    let app = h5p_core::server::build_router(ws);
+
+    let player_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/view/player/{}", doc.session_id))
+        .body(Body::empty())
+        .unwrap();
+    let player_res = app.clone().oneshot(player_req).await.unwrap();
+    assert_eq!(player_res.status(), StatusCode::OK);
+    let player_html = String::from_utf8(
+        to_bytes(player_res.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let expected_endpoint = format!("/h5p/client-log/{}", doc.session_id);
+    assert!(player_html.contains(&expected_endpoint));
+    assert!(player_html.contains("unhandledrejection"));
+    assert!(player_html.contains("keepalive:true"));
+
+    let editor_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/view/editor/{}", doc.session_id))
+        .body(Body::empty())
+        .unwrap();
+    let editor_res = app.oneshot(editor_req).await.unwrap();
+    assert_eq!(editor_res.status(), StatusCode::OK);
+    let editor_html = String::from_utf8(
+        to_bytes(editor_res.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(editor_html.contains(&expected_endpoint));
+    assert!(editor_html.contains("unhandledrejection"));
+    assert!(editor_html.contains("keepalive:true"));
+    assert!(editor_html.contains("reportInnerError"));
+}

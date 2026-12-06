@@ -9,9 +9,11 @@ use crate::types::{LibraryId, LibrarySet};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, post};
 use axum::Router;
+use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +21,21 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+
+const CLIENT_LOG_MAX_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientLogPayload {
+    source: String,
+    message: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    line: Option<u32>,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -55,6 +72,11 @@ pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let trace = TraceLayer::new_for_http()
+        .make_span_with(DefaultMakeSpan::new().level(Level::DEBUG))
+        .on_request(DefaultOnRequest::new().level(Level::DEBUG))
+        .on_response(DefaultOnResponse::new().level(Level::DEBUG));
+
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/view/player/{session_id}", get(render::render_player))
@@ -62,6 +84,10 @@ pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
         .route(
             "/h5p/ajax/{session_id}",
             get(ajax::handle_get_ajax).post(ajax::handle_post_ajax),
+        )
+        .route(
+            "/h5p/client-log/{session_id}",
+            post(handle_client_log).layer(DefaultBodyLimit::max(CLIENT_LOG_MAX_BYTES)),
         )
         .route(
             "/h5p/content-user-data/{session_id}/{content_id}/{data_type}/{sub_content_id}",
@@ -80,8 +106,47 @@ pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
         .nest_service("/h5p/core", ServeDir::new(core_dir))
         .nest_service("/h5p/editor", ServeDir::new(editor_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
+        .layer(middleware::from_fn(log_error_responses))
+        .layer(trace)
         .layer(cors)
         .with_state(state)
+}
+
+async fn log_error_responses(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let res = next.run(req).await;
+    let status = res.status();
+    if status.as_u16() >= 400 {
+        tracing::warn!(
+            method = %method,
+            path = %path,
+            status = status.as_u16(),
+            "HTTP error response"
+        );
+    }
+    res
+}
+
+async fn handle_client_log(AxumPath(session_id): AxumPath<String>, req: Request) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), CLIENT_LOG_MAX_BYTES).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let Ok(payload) = serde_json::from_slice::<ClientLogPayload>(&bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !matches!(payload.source.as_str(), "player" | "editor") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    tracing::warn!(
+        session_id = %session_id,
+        source = %payload.source,
+        url = payload.url.as_deref().unwrap_or(""),
+        line = payload.line.unwrap_or(0),
+        "Client JS error: {}",
+        payload.message
+    );
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub async fn start_server(workspace: Arc<WorkspaceManager>) -> Result<ServerHandle> {
