@@ -250,7 +250,7 @@ async fn handle_file_upload(
 
 pub async fn get_user_data(
     State(state): State<AppState>,
-    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(
+    AxumPath((session_id, _content_id, data_type, sub_id)): AxumPath<(
         String,
         String,
         String,
@@ -260,14 +260,19 @@ pub async fn get_user_data(
     let Ok(arc) = state.workspace.get_session(&session_id) else {
         return (StatusCode::NOT_FOUND, Json(json!({"success": false}))).into_response();
     };
-    let key = format!("{content_id}:{data_type}:{sub_id}");
-    let data = arc.read().user_data.get(&key).cloned();
-    Json(json!({ "success": true, "data": data.unwrap_or_else(|| "false".into()) })).into_response()
+    let key = (sub_id, data_type);
+    let data = arc
+        .read()
+        .user_data
+        .get(&key)
+        .map(|entry| Value::String(entry.data.clone()))
+        .unwrap_or(Value::Bool(false));
+    Json(json!({ "success": true, "data": data })).into_response()
 }
 
 pub async fn set_user_data(
     State(state): State<AppState>,
-    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(
+    AxumPath((session_id, _content_id, data_type, sub_id)): AxumPath<(
         String,
         String,
         String,
@@ -279,13 +284,25 @@ pub async fn set_user_data(
         return (StatusCode::NOT_FOUND, Json(json!({"success": false}))).into_response();
     };
     let raw = String::from_utf8_lossy(&body);
-    let data = parse_form_pairs(&raw)
-        .into_iter()
+    let pairs = parse_form_pairs(&raw);
+    let data = pairs
+        .iter()
         .find(|(k, _)| k == "data")
-        .map(|(_, v)| v)
+        .map(|(_, v)| v.clone())
         .unwrap_or_default();
-    let key = format!("{content_id}:{data_type}:{sub_id}");
-    arc.write().user_data.insert(key, data);
+    let preload = pairs
+        .iter()
+        .find(|(k, _)| k == "preload")
+        .map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+    let key = (sub_id, data_type);
+    if data == "0" {
+        arc.write().user_data.remove(&key);
+    } else {
+        arc.write()
+            .user_data
+            .insert(key, crate::session::UserDataEntry { data, preload });
+    }
     Json(json!({ "success": true })).into_response()
 }
 

@@ -35,6 +35,12 @@ pub struct SavePayload {
     pub metadata: Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDataEntry {
+    pub data: String,
+    pub preload: bool,
+}
+
 pub struct DocumentSession {
     pub id: Uuid,
     pub work_dir: TempDir,
@@ -44,7 +50,8 @@ pub struct DocumentSession {
     pub content_json: Value,
     pub embedded_libraries: HashMap<LibraryId, InstalledLibrary>,
     pub library_view: Arc<HashMap<LibraryId, InstalledLibrary>>,
-    pub user_data: HashMap<String, String>,
+    /// Keyed by `(sub_content_id, data_type)`. Kept strictly in memory for the session.
+    pub user_data: HashMap<(String, String), UserDataEntry>,
     pub dirty: bool,
     pub save_lock: Arc<AsyncMutex<()>>,
 }
@@ -216,6 +223,9 @@ impl WorkspaceManager {
         merge_metadata_into_h5p_json(&mut s.h5p_json, &payload.metadata);
         s.h5p_json.main_library = main_id.machine_name.clone();
         s.h5p_json.preloaded_dependencies = preloaded_deps;
+        if s.content_json != params {
+            s.user_data.clear();
+        }
         s.content_json = params;
 
         fs::create_dir_all(s.content_dir())?;

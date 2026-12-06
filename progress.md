@@ -1,9 +1,23 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-13` — Non-blocking I/O (`D10`) — **COMPLETED** (on `wp-13-non-blocking-io`)
-- **Branch:** `wp-13-non-blocking-io` (from `main` at `2d7abec`)
-- **Current Point in Implementation:** 8 of 24 roadmap work packages complete (`WP-01`, `WP-02`, `WP-03`, `WP-04`, `fix-open-dialog`, `WP-10`, `WP-11`, `WP-12`, `WP-13`). Remaining in Phase 1: `WP-14`, `WP-15`, `WP-16`. Next unblocked: **WP-14 (Learner state resume — D11)** and **WP-15 (Localization & manifest cleanup — D12, D13)**.
+- **Active Work Package:** `WP-14` — Learner state resume (`D11`) — **COMPLETED** (on `wp-14-learner-state-resume`)
+- **Branch:** `wp-14-learner-state-resume` (from `main` at `cd67038`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-14`–`WP-16`, `WP-20`–`WP-24`).
+- **Current Point in Implementation:** `WP-14` complete and verified (26 offline tests pass + `integration_v128`). Remaining before v0.1 complete: `WP-15` (EN/DE/FR/ES localization & manifest cleanup), `WP-16` (library upload & extraction limits), and Phase 2 (`WP-20`–`WP-24`).
+
+---
+
+## Owner Decisions (Finalized)
+
+- **Q1 (Library sets for bundling):** Only `v128` (no `classic` set in bundled `.app`).
+- **Q2 (Test fixtures):** Stay local (gitignored); generate simple synthetic test files in-repo as needed.
+- **Q3 (SCORM version):** SCORM 1.2 + xAPI only (no SCORM 2004).
+- **Q4 (macOS signing):** Ad-hoc signing for v0.1; Apple Developer ID available for later distribution.
+- **Q5 (Localization strings):** Write our own clean strings; localize for **EN, DE, FR, ES**.
+- **Q6 (Rust tooling):** `rustup`, `rustfmt`, and `clippy` installed on `1.87.0`.
+- **Q7 (App instances):** Single running instance is OK.
+- **v0.1 Scope:** Finish through end of Phase 2 (`WP-14`–`WP-16`, `WP-20`–`WP-24`).
 
 ---
 
@@ -20,9 +34,9 @@
   - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed, merged & pushed*
   - [x] **WP-11** Unused media pruning on save — *completed, merged & pushed*
   - [x] **WP-12** Server lockdown (`D9`) — *completed, merged & pushed*
-  - [x] **WP-13** Non-blocking I/O (`D10`) — *completed & verified*
-  - [ ] **WP-14** Learner state resume (`D11`) ← **NEXT UNBLOCKED**
-  - [ ] **WP-15** Localization and manifest cleanup (`D12`, `D13`)
+  - [x] **WP-13** Non-blocking I/O (`D10`) — *completed, merged & pushed*
+  - [x] **WP-14** Learner state resume (`D11`) — *completed & verified*
+  - [ ] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) ← **NEXT UNBLOCKED**
   - [ ] **WP-16** Library upload and local install (`D16`, `D17`)
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
   - [ ] **WP-20** Reliable dirty tracking (`D7`)
@@ -165,6 +179,21 @@
 
 ---
 
+## Current Work Package: WP-14 — Learner state resume (`D11`)
+
+**Goal:** Enable H5P player user-data persistence within a session so learner answers survive "Refresh Preview", clear on "Reset Learner State" or content param edits, and stay strictly in memory (never written to `.h5p`).
+
+### Checklist
+
+- [x] **Step 1:** Add `"user": { "name": "H5P Studio", "mail": "studio@localhost" }` to `H5PIntegration` in `render_player`.
+- [x] **Step 2:** Update `DocumentSession::user_data` and `set_user_data` to store `{ data, preload }` and remove entry when `data == "0"`.
+- [x] **Step 3:** Update `get_user_data` to return boolean `false` when nothing is stored.
+- [x] **Step 4:** Build `contentUserData` array in `render_player` from stored preloaded entries (falling back to `[{ "state": "{}" }]` when empty).
+- [x] **Step 5:** Clear `user_data` in `apply_editor_state` whenever new params differ from old params.
+- [x] **Step 6:** Add router-level tests (post state -> present in player page; post `data=0` -> empty state again; read empty -> `"data": false`; changing params clears state) and run full verification.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -257,12 +286,18 @@
   - `crates/h5p-core/src/server/ajax.rs`: offloaded `handle_content_type_cache` and `handle_get_library` file I/O (`has_file`, `read_semantics`, `read_language_raw`, `list_languages`) to `tokio::task::spawn_blocking`.
   - `crates/h5p-core/tests/non_blocking_io.rs`: added 3 offline tests (20 concurrent library file requests returning `200`, 50 MB streaming upload exact byte length check, shared `Arc::ptr_eq` prepared view check).
   - All checks passed: `grep -n 'field.bytes' crates/h5p-core/src` empty, `grep -n '^pub fn' crates/app-tauri/src/commands.rs` lists only memory-only commands, `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (25 passed, 11 ignored), `integration_v128`, `media_pruning`.
+  - Merged `wp-13-non-blocking-io` into `main` and pushed (`cd67038`); recorded finalized owner decisions `Q1`–`Q7` and v0.1 target scope.
+- **WP-14 Steps 1–6 (Completed):**
+  - `crates/h5p-core/src/session.rs`: added `UserDataEntry { data, preload }`, keyed `DocumentSession::user_data` by `(sub_content_id, data_type)`, and cleared `user_data` in `apply_editor_state` when new params differ from old params.
+  - `crates/h5p-core/src/server/ajax_post.rs`: updated `get_user_data` to return boolean `false` when absent, and `set_user_data` to parse `preload` and delete entries when `data == "0"`.
+  - `crates/h5p-core/src/server/render.rs`: added `"user": { "name": "H5P Studio", "mail": "studio@localhost" }` and `build_content_user_data` to preload stored session state into `H5PIntegration.contents['cid-<id>'].contentUserData` (falling back to `[{ "state": "{}" }]`).
+  - `crates/h5p-core/tests/learner_state.rs`: added router-level test covering empty read (`false`), `user` field, state post + player preload, preservation across identical params, clearing on edited params, and deletion via `data=0`.
+  - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (26 passed, 11 ignored), `integration_v128 --include-ignored` (3 passed).
 
 ---
 
-## Next Up
+## Next Up (v0.1 Roadmap)
 
-1. **WP-14 (Learner state resume — D11):** Wire `H5PIntegration.user` and restore stored `contentUserData` in `render_player`.
-2. **WP-15 (Localization & manifest cleanup — D12, D13):** Support localized editor languages and make `core-1.28.toml` the single source.
-3. **WP-16 (Library upload & local install — D16, D17):** `library-upload` into user overlay with extraction limits.
-4. **Phase 2 (UX & safety for first release):** `WP-20` (reliable dirty tracking), `WP-21` (unsaved-changes guard on close/quit), `WP-22` (multi-window), `WP-23` (crash recovery), `WP-24` (settings/polish), then `WP-40` (`.app`/`.dmg` bundling).
+1. **WP-15 (Localization EN/DE/FR/ES & manifest cleanup — D12, D13):** Clean own translations for EN, DE, FR, ES + dynamic editor language files + make `core-1.28.toml` single source.
+2. **WP-16 (Library upload & local install — D16, D17):** `library-upload` into user overlay + archive extraction limits.
+3. **Phase 2 (`WP-20`–`WP-24`):** Dirty tracking, unsaved-changes guard, multi-window, crash recovery (single-instance per Q7), settings persistence & macOS polish.

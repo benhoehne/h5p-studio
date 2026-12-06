@@ -21,6 +21,34 @@ fn escape_json_for_script(raw: &str) -> String {
     raw.replace("</", "<\\/")
 }
 
+fn build_content_user_data(
+    user_data: &std::collections::HashMap<(String, String), crate::session::UserDataEntry>,
+) -> serde_json::Value {
+    let preloaded: Vec<(usize, &str, &str)> = user_data
+        .iter()
+        .filter(|(_, entry)| entry.preload)
+        .map(|((sub_id, data_type), entry)| {
+            let idx = sub_id.parse::<usize>().unwrap_or(0);
+            (idx, data_type.as_str(), entry.data.as_str())
+        })
+        .collect();
+
+    if preloaded.is_empty() {
+        return json!([{ "state": "{}" }]);
+    }
+
+    let max_idx = preloaded.iter().map(|(idx, _, _)| *idx).max().unwrap_or(0);
+    let mut slots: Vec<serde_json::Map<String, serde_json::Value>> =
+        vec![serde_json::Map::new(); max_idx + 1];
+    for (idx, data_type, data) in preloaded {
+        slots[idx].insert(
+            data_type.to_string(),
+            serde_json::Value::String(data.to_string()),
+        );
+    }
+    serde_json::Value::Array(slots.into_iter().map(serde_json::Value::Object).collect())
+}
+
 fn client_error_reporter_script(url_prefix: &str, session_id: &str, source: &str) -> String {
     format!(
         r#"<script>(function(){{var endpoint="{url_prefix}/h5p/client-log/{session_id}";function send(msg,url,line){{try{{fetch(endpoint,{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{source:"{source}",message:String(msg||"Unknown error"),url:url?String(url):null,line:typeof line==="number"?line:null}}),keepalive:true}}).catch(function(){{}});}}catch(_){{}}}}window.__h5pReportClientError=send;window.addEventListener("error",function(e){{var targetUrl=e.target&&(e.target.src||e.target.href);var msg=e.message||(e.error&&e.error.message)||(targetUrl?"Failed to load "+targetUrl:"Script error");send(msg,e.filename||targetUrl||location.href,typeof e.lineno==="number"?e.lineno:null);}},true);window.addEventListener("unhandledrejection",function(e){{var r=e.reason;var m=r&&r.message?r.message:String(r||"Unhandled promise rejection");send(m,location.href,null);}});}})();</script>"#
@@ -37,12 +65,13 @@ pub async fn render_player(
     let manifest = &state.workspace.manifest;
     let ver = &manifest.h5p_version;
 
-    let (h5p_json, content_json, view) = {
+    let (h5p_json, content_json, view, user_data) = {
         let s = session_arc.read();
         (
             s.h5p_json.clone(),
             s.content_json.clone(),
             std::sync::Arc::clone(&s.library_view),
+            s.user_data.clone(),
         )
     };
 
@@ -116,10 +145,12 @@ pub async fn render_player(
         }
     }
 
+    let content_user_data = build_content_user_data(&user_data);
     let content_key = format!("cid-{session_id}");
     let integration = json!({
         "url": state.prefixed("/h5p"),
         "urlLibraries": state.prefixed(&format!("/h5p/libraries/{session_id}")),
+        "user": { "name": "H5P Studio", "mail": "studio@localhost" },
         "postUserStatistics": false,
         "saveFreq": 10,
         "hubIsEnabled": true,
@@ -141,7 +172,7 @@ pub async fn render_player(
                 "styles": content_styles,
                 "scripts": content_scripts,
                 "metadata": h5p_json.to_editor_metadata(),
-                "contentUserData": [{ "state": "{}" }],
+                "contentUserData": content_user_data,
                 "displayOptions": {
                     "frame": true, "export": false, "embed": false,
                     "copyright": true, "icon": false, "copy": false
