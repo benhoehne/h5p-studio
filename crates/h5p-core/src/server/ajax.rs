@@ -53,7 +53,7 @@ pub async fn handle_get_ajax(
             "data": { "levels": [], "disciplines": [], "languages": [], "licenses": [] }
         }))
         .into_response(),
-        "libraries" => handle_get_library(&session_id, &view, &q),
+        "libraries" => handle_get_library(&state, &session_id, &view, &q),
         _ => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": format!("Unsupported GET action: {action}")})),
@@ -73,10 +73,10 @@ fn handle_content_type_cache(
         .filter(|lib| lib.meta.runnable)
         .map(|lib| {
             let icon = lib.has_file("icon.svg").then(|| {
-                format!(
+                state.prefixed(&format!(
                     "/h5p/libraries/{session_id}/{}/icon.svg",
                     lib.id.folder_name()
-                )
+                ))
             });
             json!({
                 "machineName": lib.id.machine_name,
@@ -109,6 +109,7 @@ fn handle_content_type_cache(
 }
 
 fn handle_get_library(
+    state: &AppState,
     session_id: &str,
     view: &HashMap<LibraryId, InstalledLibrary>,
     q: &AjaxQuery,
@@ -155,19 +156,19 @@ fn handle_get_library(
             dep.id.major_version, dep.id.minor_version, dep.meta.patch_version
         );
         for style in &dep.meta.preloaded_css {
-            let u = format!(
+            let u = state.prefixed(&format!(
                 "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
                 style.path
-            );
+            ));
             if !css.contains(&u) {
                 css.push(u);
             }
         }
         for script in &dep.meta.preloaded_js {
-            let u = format!(
+            let u = state.prefixed(&format!(
                 "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
                 script.path
-            );
+            ));
             if !js.contains(&u) {
                 js.push(u);
             }
@@ -185,10 +186,10 @@ fn handle_get_library(
     }
 
     let upgrades_script = lib.has_file("upgrades.js").then(|| {
-        format!(
+        state.prefixed(&format!(
             "/h5p/libraries/{session_id}/{}/upgrades.js",
             lib.id.folder_name()
-        )
+        ))
     });
 
     Json(json!({

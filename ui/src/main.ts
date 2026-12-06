@@ -223,6 +223,7 @@ async function doSave(forceSaveAs = false) {
 }
 
 window.addEventListener('message', (ev) => {
+  if (ev.source !== $frameEditor.contentWindow) return;
   const msg = ev.data;
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'h5p-editor-ready') {
@@ -264,9 +265,13 @@ async function init() {
     ?.addEventListener('click', () => void syncAndRefreshPreview());
   document.getElementById('btn-reset-state')?.addEventListener('click', async () => {
     if (!currentDoc) return;
-    await fetch(`${serverUrl}/h5p/content-user-data/${currentDoc.sessionId}`, { method: 'DELETE' });
-    $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
-    setStatus('Learner state reset');
+    try {
+      await invoke('reset_learner_state', { sessionId: currentDoc.sessionId });
+      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
+      setStatus('Learner state reset');
+    } catch (err) {
+      setStatus(`Reset failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+    }
   });
 
   document.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {

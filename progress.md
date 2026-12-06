@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-11` — Unused media pruning on save — **COMPLETED** (on `wp-11-unused-media-pruning`)
-- **Branch:** `wp-11-unused-media-pruning` (from `main` at `88015bb`)
-- **Current Point in Implementation:** `WP-11` complete and verified (19 offline tests pass + real-fixture zero-pruning test + `integration_v128` pass). Next unblocked work package: **WP-12 (Server lockdown — D9)**.
+- **Active Work Package:** `WP-12` — Server lockdown (`D9`) — **COMPLETED** (on `wp-12-server-lockdown`)
+- **Branch:** `wp-12-server-lockdown` (from `main` at `2613d3d`)
+- **Current Point in Implementation:** `WP-12` complete and verified (22 offline tests pass including all 3 `server_lockdown` tests, plus `integration_v128`, `media_pruning`, and prefixed `smoke_real_packages` checks). Next unblocked work packages: **WP-13 (Non-blocking I/O — D10)**, **WP-14 (Learner state resume — D11)**, and **WP-15 (Localization & manifest cleanup — D12, D13)**.
 
 ---
 
@@ -18,9 +18,9 @@
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
   - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed, merged & pushed*
-  - [x] **WP-11** Unused media pruning on save — *completed & verified*
-  - [ ] **WP-12** Server lockdown (`D9`) ← **NEXT UNBLOCKED**
-  - [ ] **WP-13** Non-blocking I/O (`D10`)
+  - [x] **WP-11** Unused media pruning on save — *completed, merged & pushed*
+  - [x] **WP-12** Server lockdown (`D9`) — *completed & verified*
+  - [ ] **WP-13** Non-blocking I/O (`D10`) ← **NEXT UNBLOCKED**
   - [ ] **WP-14** Learner state resume (`D11`)
   - [ ] **WP-15** Localization and manifest cleanup (`D12`, `D13`)
   - [ ] **WP-16** Library upload and local install (`D16`, `D17`)
@@ -135,6 +135,22 @@
 
 ---
 
+## Current Work Package: WP-12 — Server lockdown (`D9`)
+
+**Goal:** Lock down the embedded loopback server with a per-launch URL path secret, strict `Host` check, no `CorsLayer`, Tauri IPC for learner-state reset, and `postMessage` `ev.source` validation.
+
+### Checklist
+
+- [x] **Step 1:** Generate 32-hex-char per-launch secret via `Uuid::new_v4().simple().to_string()` at server start.
+- [x] **Step 2:** Mount the entire router (including `/health`) under `/<secret>` and update `ServerHandle::base_url` to `http://127.0.0.1:<port>/<secret>`.
+- [x] **Step 3:** Add `url_prefix` helper to `AppState` and prefix every URL emitted by `render.rs`, `ajax.rs`, and `editor_bridge.js`.
+- [x] **Step 4:** Remove `CorsLayer` and `tower-http` `cors` feature; replace `DELETE` fetch in `ui/src/main.ts` with `reset_learner_state` Tauri command.
+- [x] **Step 5:** Add `Host` header check middleware returning `404` unless `Host == 127.0.0.1:<port>`.
+- [x] **Step 6:** Tighten `postMessage` listeners in `ui/src/main.ts` (`ev.source !== $frameEditor.contentWindow`) and `editor_bridge.js` (`ev.source !== window.parent`).
+- [x] **Step 7:** Add lockdown tests (no prefix 404, wrong prefix 404, right prefix 200, wrong Host 404, every URL in player/editor prefixed, no `access-control-allow-origin` header) and verify all tests.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -211,11 +227,19 @@
   - `crates/h5p-core/src/session.rs`: passed `content_json` into `write_h5p_package_atomic`.
   - `crates/h5p-core/tests/media_pruning.rs`: added 2 synthetic tests (kept/pruned/restored + HTML-embedded path) and 1 `#[ignore]` real-fixture test confirming 0 files pruned across all 4 fixtures (`TEST_M01_Guess_1`: 2→2, `TEST_M01_FillBlanks`: 2→2, `TEST_M01_Quiz`: 1→1, `TEST_M01_SlideDeck`: 7→7).
   - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (19 passed, 11 ignored), `media_pruning --include-ignored` (3 passed), `integration_v128 --include-ignored` (3 passed).
+  - Merged `wp-11-unused-media-pruning` into `main` and pushed (`2613d3d`).
+- **WP-12 Steps 1–7 (Completed):**
+  - `Cargo.toml` / `Cargo.lock`: removed `cors` feature from `tower-http`.
+  - `crates/h5p-core/src/server/mod.rs`: generated 32-hex-char per-launch secret (`generate_server_secret`), mounted all routes (including `/health`) under `/<secret>`, exposed `ServerHandle::secret` & `base_url = http://127.0.0.1:<port>/<secret>`, removed `CorsLayer`, added `check_host` middleware returning `404` unless `Host == 127.0.0.1:<port>`, added `AppState::prefixed`.
+  - `crates/h5p-core/src/server/{render.rs,ajax.rs,editor_bridge.js}`: prefixed every emitted URL with `state.url_prefix`, updated fallback client-log URL to `H5PIntegration.url + '/client-log/...'`, and added `ev.source !== window.parent` check in `editor_bridge.js`.
+  - `crates/h5p-core/src/session.rs`, `crates/app-tauri/src/{commands.rs,main.rs}`, `ui/src/main.ts`: added `WorkspaceManager::reset_user_data` and Tauri command `reset_learner_state`, replaced cross-origin `DELETE` fetch in `ui/src/main.ts`, and added `ev.source !== $frameEditor.contentWindow` check.
+  - `crates/h5p-core/tests/server_lockdown.rs`: added 3 offline tests (prefix/Host/no-CORS enforcement, every player/editor URL prefixed, live `start_server` TCP check); updated `synthetic_engine.rs`, `integration_v128.rs`, and `smoke_real_packages.rs` (also asserting every player/editor URL carries the secret prefix).
+  - All checks passed: `ui build` (`21.77 kB` JS, `2.61 kB` CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (22 passed, 11 ignored), `integration_v128`, `media_pruning`, and prefixed `smoke_real_packages`.
 
 ---
 
 ## Next Up
 
-1. **WP-12 (Server lockdown — D9):** Per-launch URL path prefix secret, remove `CorsLayer` (replace Reset Learner State `fetch` with a Tauri command), `Host` check middleware, and `postMessage` `ev.source` validation.
-2. **WP-13 (Non-blocking I/O — D10):** Async commands, streaming uploads, shared library view.
-3. **WP-05 (Manual WKWebView checklist — Person):** End-to-end manual verification across fixtures.
+1. **WP-13 (Non-blocking I/O — D10):** Move blocking commands/handlers to `spawn_blocking`/async, stream uploads to disk, avoid cloning the full library index per request.
+2. **WP-14 (Learner state resume — D11):** Wire `H5PIntegration.user` and restore stored `contentUserData` in `render_player`.
+3. **WP-15 (Localization & manifest cleanup — D12, D13):** Support localized editor languages and make `core-1.28.toml` the single source.

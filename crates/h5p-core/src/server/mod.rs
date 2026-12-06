@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer};
 use tracing::Level;
@@ -40,10 +39,18 @@ struct ClientLogPayload {
 #[derive(Clone)]
 pub struct AppState {
     pub workspace: Arc<WorkspaceManager>,
+    pub url_prefix: String,
+}
+
+impl AppState {
+    pub fn prefixed(&self, path: &str) -> String {
+        format!("{}{path}", self.url_prefix)
+    }
 }
 
 pub struct ServerHandle {
     pub addr: SocketAddr,
+    pub secret: String,
     pub base_url: String,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -51,6 +58,10 @@ pub struct ServerHandle {
 impl ServerHandle {
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    pub fn url_prefix(&self) -> String {
+        format!("/{}", self.secret)
     }
 }
 
@@ -62,22 +73,31 @@ impl Drop for ServerHandle {
     }
 }
 
-pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
+pub fn generate_server_secret() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+pub fn build_router(
+    workspace: Arc<WorkspaceManager>,
+    secret: impl Into<String>,
+    expected_host: impl Into<String>,
+) -> Router {
     let core_dir = workspace.assets.core_dir.clone();
     let editor_dir = workspace.assets.editor_dir.clone();
-    let state = AppState { workspace };
-
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let secret = secret.into();
+    let url_prefix = format!("/{secret}");
+    let expected_host = Arc::new(expected_host.into());
+    let state = AppState {
+        workspace,
+        url_prefix: url_prefix.clone(),
+    };
 
     let trace = TraceLayer::new_for_http()
         .make_span_with(DefaultMakeSpan::new().level(Level::DEBUG))
         .on_request(DefaultOnRequest::new().level(Level::DEBUG))
         .on_response(DefaultOnResponse::new().level(Level::DEBUG));
 
-    Router::new()
+    let inner = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/view/player/{session_id}", get(render::render_player))
         .route("/view/editor/{session_id}", get(render::render_editor))
@@ -105,11 +125,30 @@ pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
         .route("/h5p/tmp/{session_id}/{*file_path}", get(serve_tmp_file))
         .nest_service("/h5p/core", ServeDir::new(core_dir))
         .nest_service("/h5p/editor", ServeDir::new(editor_dir))
+        .with_state(state);
+
+    Router::new()
+        .nest(&url_prefix, inner)
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(expected_host, check_host))
         .layer(middleware::from_fn(log_error_responses))
         .layer(trace)
-        .layer(cors)
-        .with_state(state)
+}
+
+async fn check_host(
+    State(expected_host): State<Arc<String>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let host_ok = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| h == expected_host.as_str());
+    if !host_ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(req).await
 }
 
 async fn log_error_responses(req: Request, next: Next) -> Response {
@@ -150,10 +189,12 @@ async fn handle_client_log(AxumPath(session_id): AxumPath<String>, req: Request)
 }
 
 pub async fn start_server(workspace: Arc<WorkspaceManager>) -> Result<ServerHandle> {
-    let router = build_router(workspace);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let base_url = format!("http://127.0.0.1:{}", addr.port());
+    let secret = generate_server_secret();
+    let expected_host = format!("127.0.0.1:{}", addr.port());
+    let router = build_router(workspace, secret.clone(), expected_host);
+    let base_url = format!("http://127.0.0.1:{}/{secret}", addr.port());
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
 
     tokio::spawn(async move {
@@ -166,6 +207,7 @@ pub async fn start_server(workspace: Arc<WorkspaceManager>) -> Result<ServerHand
 
     Ok(ServerHandle {
         addr,
+        secret,
         base_url,
         shutdown_tx: Some(tx),
     })

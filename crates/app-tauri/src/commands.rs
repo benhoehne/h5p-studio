@@ -227,3 +227,14 @@ pub fn set_dirty(
         .set_dirty(&session_id, dirty)
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn reset_learner_state(
+    state: State<'_, StudioState>,
+    session_id: String,
+) -> Result<(), String> {
+    state
+        .workspace
+        .reset_user_data(&session_id)
+        .map_err(|e| e.to_string())
+}

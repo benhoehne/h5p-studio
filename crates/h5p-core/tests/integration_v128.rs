@@ -93,20 +93,30 @@ async fn round_trip_real_v128_package_and_http_routes() {
     async fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let host = format!("127.0.0.1:{}", addr.port());
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         stream.write_all(req.as_bytes()).await.unwrap();
         let mut buf = String::new();
         stream.read_to_string(&mut buf).await.unwrap();
         buf
     }
 
-    let player_res = http_get(server.addr, &format!("/view/player/{}", summary.session_id)).await;
+    let prefix = server.url_prefix();
+    let player_res = http_get(
+        server.addr,
+        &format!("{prefix}/view/player/{}", summary.session_id),
+    )
+    .await;
     assert!(player_res.starts_with("HTTP/1.1 200 OK"));
     assert!(player_res.contains("h5p-theme.css"));
     assert!(player_res.contains("h5p-tooltip.js"));
     assert!(player_res.contains("H5P.GuessTheAnswer 1.5"));
 
-    let editor_res = http_get(server.addr, &format!("/view/editor/{}", summary.session_id)).await;
+    let editor_res = http_get(
+        server.addr,
+        &format!("{prefix}/view/editor/{}", summary.session_id),
+    )
+    .await;
     assert!(editor_res.starts_with("HTTP/1.1 200 OK"));
     assert!(editor_res.contains("cropper.css"));
     assert!(editor_res.contains("H5PEditor.Editor"));
@@ -114,7 +124,10 @@ async fn round_trip_real_v128_package_and_http_routes() {
 
     let cache_res = http_get(
         server.addr,
-        &format!("/h5p/ajax/{}?action=content-type-cache", summary.session_id),
+        &format!(
+            "{prefix}/h5p/ajax/{}?action=content-type-cache",
+            summary.session_id
+        ),
     )
     .await;
     assert!(cache_res.starts_with("HTTP/1.1 200 OK"));
@@ -123,7 +136,7 @@ async fn round_trip_real_v128_package_and_http_routes() {
     let lib_res = http_get(
         server.addr,
         &format!(
-            "/h5p/ajax/{}?action=libraries&machineName=H5P.GuessTheAnswer&majorVersion=1&minorVersion=5&language=en",
+            "{prefix}/h5p/ajax/{}?action=libraries&machineName=H5P.GuessTheAnswer&majorVersion=1&minorVersion=5&language=en",
             summary.session_id
         ),
     )

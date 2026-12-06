@@ -54,10 +54,14 @@ fn real_workspace_and_fixture(fixture_name: &str) -> (Arc<WorkspaceManager>, Pat
     (ws, fixture)
 }
 
+const SMOKE_SECRET: &str = "smokesecret0123456789abcdef01234";
+const SMOKE_HOST: &str = "127.0.0.1:44444";
+
 async fn get_bytes(app: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
     let req = Request::builder()
         .method(Method::GET)
         .uri(uri)
+        .header(header::HOST, SMOKE_HOST)
         .body(Body::empty())
         .unwrap_or_else(|e| panic!("invalid request URI `{uri}`: {e}"));
     let res = app.clone().oneshot(req).await.expect("router oneshot");
@@ -137,7 +141,8 @@ async fn check_player_and_editor(
     lib_set: LibrarySet,
     failures: &mut Vec<String>,
 ) {
-    let (p_status, p_bytes) = get_bytes(app, &format!("/view/player/{sid}")).await;
+    let expected_prefix = format!("/{SMOKE_SECRET}/");
+    let (p_status, p_bytes) = get_bytes(app, &format!("/{SMOKE_SECRET}/view/player/{sid}")).await;
     let mut player_urls = BTreeSet::new();
     if p_status != StatusCode::OK {
         failures.push(format!("player page: expected 200, got {p_status}"));
@@ -170,6 +175,9 @@ async fn check_player_and_editor(
             ));
         }
         for url in &player_urls {
+            if !url.starts_with(&expected_prefix) {
+                failures.push(format!("player URL missing secret prefix: `{url}`"));
+            }
             let (st, _) = get_bytes(app, url).await;
             if st != StatusCode::OK {
                 failures.push(format!("player asset `{url}`: expected 200, got {st}"));
@@ -181,7 +189,7 @@ async fn check_player_and_editor(
         player_urls.len()
     );
 
-    let (e_status, e_bytes) = get_bytes(app, &format!("/view/editor/{sid}")).await;
+    let (e_status, e_bytes) = get_bytes(app, &format!("/{SMOKE_SECRET}/view/editor/{sid}")).await;
     let mut editor_urls = BTreeSet::new();
     if e_status != StatusCode::OK {
         failures.push(format!("editor page: expected 200, got {e_status}"));
@@ -197,6 +205,9 @@ async fn check_player_and_editor(
         collect_json_string_array(integration.pointer("/editor/assets/css"), &mut editor_urls);
         collect_json_string_array(integration.pointer("/editor/assets/js"), &mut editor_urls);
         for url in &editor_urls {
+            if !url.starts_with(&expected_prefix) {
+                failures.push(format!("editor URL missing secret prefix: `{url}`"));
+            }
             let (st, _) = get_bytes(app, url).await;
             if st != StatusCode::OK {
                 failures.push(format!("editor asset `{url}`: expected 200, got {st}"));
@@ -211,7 +222,7 @@ async fn check_player_and_editor(
 
 async fn run_fixture_smoke(fixture_name: &str, lib_set: LibrarySet) {
     let (ws, fixture_path) = real_workspace_and_fixture(fixture_name);
-    let app = h5p_core::server::build_router(ws.clone());
+    let app = h5p_core::server::build_router(ws.clone(), SMOKE_SECRET, SMOKE_HOST);
     let mut failures: Vec<String> = Vec::new();
 
     // 1. Open package
@@ -233,8 +244,11 @@ async fn run_fixture_smoke(fixture_name: &str, lib_set: LibrarySet) {
     check_player_and_editor(&app, &sid, fixture_name, lib_set, &mut failures).await;
 
     // 4. GET content-type-cache -> main library listed
-    let (c_status, c_bytes) =
-        get_bytes(&app, &format!("/h5p/ajax/{sid}?action=content-type-cache")).await;
+    let (c_status, c_bytes) = get_bytes(
+        &app,
+        &format!("/{SMOKE_SECRET}/h5p/ajax/{sid}?action=content-type-cache"),
+    )
+    .await;
     if c_status != StatusCode::OK {
         failures.push(format!("content-type-cache: expected 200, got {c_status}"));
     } else {
@@ -259,7 +273,7 @@ async fn run_fixture_smoke(fixture_name: &str, lib_set: LibrarySet) {
 
     // 5. GET action=libraries for main library + fetch javascript & css URLs
     let lib_uri = format!(
-        "/h5p/ajax/{sid}?action=libraries&machineName={}&majorVersion={}&minorVersion={}&language=en",
+        "/{SMOKE_SECRET}/h5p/ajax/{sid}?action=libraries&machineName={}&majorVersion={}&minorVersion={}&language=en",
         orig_main_id.machine_name, orig_main_id.major_version, orig_main_id.minor_version
     );
     let (l_status, l_bytes) = get_bytes(&app, &lib_uri).await;
@@ -406,15 +420,16 @@ async fn smoke_content_byte_range_returns_206() {
     let summary = ws
         .open_h5p(&fixture_path, LibrarySet::V128)
         .expect("open slide deck fixture");
-    let app = h5p_core::server::build_router(ws);
+    let app = h5p_core::server::build_router(ws, SMOKE_SECRET, SMOKE_HOST);
 
     let uri = format!(
-        "/h5p/content/{}/audios/audio-audio-9C6346B9.mp3",
+        "/{SMOKE_SECRET}/h5p/content/{}/audios/audio-audio-9C6346B9.mp3",
         summary.session_id
     );
     let req = Request::builder()
         .method(Method::GET)
         .uri(&uri)
+        .header(header::HOST, SMOKE_HOST)
         .header(header::RANGE, "bytes=0-99")
         .body(Body::empty())
         .unwrap();

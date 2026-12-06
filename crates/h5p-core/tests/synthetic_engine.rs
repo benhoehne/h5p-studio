@@ -339,24 +339,27 @@ async fn synthetic_create_apply_save_reopen_round_trip() {
 #[tokio::test]
 async fn client_log_route_accepts_valid_and_rejects_oversized_payloads() {
     use axum::body::Body;
-    use axum::http::{Method, Request, StatusCode};
+    use axum::http::{header, Method, Request, StatusCode};
     use std::sync::Arc;
     use tower::ServiceExt;
 
     let ws = Arc::new(synthetic_workspace(None));
     let doc = ws.create_new(LibrarySet::V128).unwrap();
-    let app = h5p_core::server::build_router(ws);
+    let secret = "testsecret0123456789abcdef012345";
+    let host = "127.0.0.1:43210";
+    let app = h5p_core::server::build_router(ws, secret, host);
 
     let ok_body = serde_json::to_vec(&json!({
         "source": "player",
         "message": "ReferenceError: boom",
-        "url": "http://127.0.0.1/view/player/test",
+        "url": "http://127.0.0.1:43210/test/view/player/test",
         "line": 42
     }))
     .unwrap();
     let ok_req = Request::builder()
         .method(Method::POST)
-        .uri(format!("/h5p/client-log/{}", doc.session_id))
+        .uri(format!("/{secret}/h5p/client-log/{}", doc.session_id))
+        .header(header::HOST, host)
         .header("content-type", "application/json")
         .body(Body::from(ok_body))
         .unwrap();
@@ -368,13 +371,14 @@ async fn client_log_route_accepts_valid_and_rejects_oversized_payloads() {
     let big_body = serde_json::to_vec(&json!({
         "source": "editor",
         "message": big_msg,
-        "url": "http://127.0.0.1/view/editor/test",
+        "url": "http://127.0.0.1:43210/test/view/editor/test",
         "line": 1
     }))
     .unwrap();
     let big_req = Request::builder()
         .method(Method::POST)
-        .uri(format!("/h5p/client-log/{}", doc.session_id))
+        .uri(format!("/{secret}/h5p/client-log/{}", doc.session_id))
+        .header(header::HOST, host)
         .header("content-type", "application/json")
         .body(Body::from(big_body))
         .unwrap();
@@ -385,7 +389,7 @@ async fn client_log_route_accepts_valid_and_rejects_oversized_payloads() {
 #[tokio::test]
 async fn player_and_editor_pages_include_client_error_reporter() {
     use axum::body::{to_bytes, Body};
-    use axum::http::{Method, Request, StatusCode};
+    use axum::http::{header, Method, Request, StatusCode};
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -400,11 +404,14 @@ async fn player_and_editor_pages_include_client_error_reporter() {
         },
     )
     .unwrap();
-    let app = h5p_core::server::build_router(ws);
+    let secret = "testsecret0123456789abcdef012345";
+    let host = "127.0.0.1:43210";
+    let app = h5p_core::server::build_router(ws, secret, host);
 
     let player_req = Request::builder()
         .method(Method::GET)
-        .uri(format!("/view/player/{}", doc.session_id))
+        .uri(format!("/{secret}/view/player/{}", doc.session_id))
+        .header(header::HOST, host)
         .body(Body::empty())
         .unwrap();
     let player_res = app.clone().oneshot(player_req).await.unwrap();
@@ -416,14 +423,15 @@ async fn player_and_editor_pages_include_client_error_reporter() {
             .to_vec(),
     )
     .unwrap();
-    let expected_endpoint = format!("/h5p/client-log/{}", doc.session_id);
+    let expected_endpoint = format!("/{secret}/h5p/client-log/{}", doc.session_id);
     assert!(player_html.contains(&expected_endpoint));
     assert!(player_html.contains("unhandledrejection"));
     assert!(player_html.contains("keepalive:true"));
 
     let editor_req = Request::builder()
         .method(Method::GET)
-        .uri(format!("/view/editor/{}", doc.session_id))
+        .uri(format!("/{secret}/view/editor/{}", doc.session_id))
+        .header(header::HOST, host)
         .body(Body::empty())
         .unwrap();
     let editor_res = app.oneshot(editor_req).await.unwrap();

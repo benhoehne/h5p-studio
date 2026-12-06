@@ -21,9 +21,9 @@ fn escape_json_for_script(raw: &str) -> String {
     raw.replace("</", "<\\/")
 }
 
-fn client_error_reporter_script(session_id: &str, source: &str) -> String {
+fn client_error_reporter_script(url_prefix: &str, session_id: &str, source: &str) -> String {
     format!(
-        r#"<script>(function(){{var endpoint="/h5p/client-log/{session_id}";function send(msg,url,line){{try{{fetch(endpoint,{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{source:"{source}",message:String(msg||"Unknown error"),url:url?String(url):null,line:typeof line==="number"?line:null}}),keepalive:true}}).catch(function(){{}});}}catch(_){{}}}}window.__h5pReportClientError=send;window.addEventListener("error",function(e){{var targetUrl=e.target&&(e.target.src||e.target.href);var msg=e.message||(e.error&&e.error.message)||(targetUrl?"Failed to load "+targetUrl:"Script error");send(msg,e.filename||targetUrl||location.href,typeof e.lineno==="number"?e.lineno:null);}},true);window.addEventListener("unhandledrejection",function(e){{var r=e.reason;var m=r&&r.message?r.message:String(r||"Unhandled promise rejection");send(m,location.href,null);}});}})();</script>"#
+        r#"<script>(function(){{var endpoint="{url_prefix}/h5p/client-log/{session_id}";function send(msg,url,line){{try{{fetch(endpoint,{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{source:"{source}",message:String(msg||"Unknown error"),url:url?String(url):null,line:typeof line==="number"?line:null}}),keepalive:true}}).catch(function(){{}});}}catch(_){{}}}}window.__h5pReportClientError=send;window.addEventListener("error",function(e){{var targetUrl=e.target&&(e.target.src||e.target.href);var msg=e.message||(e.error&&e.error.message)||(targetUrl?"Failed to load "+targetUrl:"Script error");send(msg,e.filename||targetUrl||location.href,typeof e.lineno==="number"?e.lineno:null);}},true);window.addEventListener("unhandledrejection",function(e){{var r=e.reason;var m=r&&r.message?r.message:String(r||"Unhandled promise rejection");send(m,location.href,null);}});}})();</script>"#
     )
 }
 
@@ -80,12 +80,12 @@ pub async fn render_player(
     let core_styles: Vec<String> = manifest
         .core_styles
         .iter()
-        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .map(|s| state.prefixed(&format!("/h5p/core/{s}?version={ver}")))
         .collect();
     let core_scripts: Vec<String> = manifest
         .player_core_scripts
         .iter()
-        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .map(|s| state.prefixed(&format!("/h5p/core/{s}?version={ver}")))
         .collect();
 
     let mut content_styles = Vec::new();
@@ -97,16 +97,19 @@ pub async fn render_player(
             lib.id.major_version, lib.id.minor_version, lib.meta.patch_version
         );
         for css in &lib.meta.preloaded_css {
-            let url = format!(
+            let url = state.prefixed(&format!(
                 "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
                 css.path
-            );
+            ));
             if !content_styles.contains(&url) {
                 content_styles.push(url);
             }
         }
         for js in &lib.meta.preloaded_js {
-            let url = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", js.path);
+            let url = state.prefixed(&format!(
+                "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+                js.path
+            ));
             if !content_scripts.contains(&url) {
                 content_scripts.push(url);
             }
@@ -115,16 +118,16 @@ pub async fn render_player(
 
     let content_key = format!("cid-{session_id}");
     let integration = json!({
-        "url": "/h5p",
-        "urlLibraries": format!("/h5p/libraries/{session_id}"),
+        "url": state.prefixed("/h5p"),
+        "urlLibraries": state.prefixed(&format!("/h5p/libraries/{session_id}")),
         "postUserStatistics": false,
         "saveFreq": 10,
         "hubIsEnabled": true,
         "fullscreenDisabled": 0,
-        "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+        "ajaxPath": state.prefixed(&format!("/h5p/ajax/{session_id}?action=")),
         "ajax": {
-            "contentUserData": format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId"),
-            "setFinished": format!("/h5p/ajax/{session_id}?action=set-finished")
+            "contentUserData": state.prefixed(&format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId")),
+            "setFinished": state.prefixed(&format!("/h5p/ajax/{session_id}?action=set-finished"))
         },
         "core": { "styles": core_styles, "scripts": core_scripts },
         "l10n": { "H5P": default_client_l10n() },
@@ -133,7 +136,7 @@ pub async fn render_player(
                 "library": resolved_main_id.ubername(),
                 "jsonContent": serde_json::to_string(&content_json).unwrap_or_else(|_| "{}".into()),
                 "fullScreen": if supports_fullscreen { "1" } else { "0" },
-                "contentUrl": format!("/h5p/content/{session_id}"),
+                "contentUrl": state.prefixed(&format!("/h5p/content/{session_id}")),
                 "url": format!("http://h5p-studio.local/content/{session_id}"),
                 "styles": content_styles,
                 "scripts": content_scripts,
@@ -161,7 +164,7 @@ pub async fn render_player(
         .join("\n");
     let integration_json =
         escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
-    let reporter_script = client_error_reporter_script(&session_id, "player");
+    let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "player");
 
     Html(format!(
         "<!doctype html><html class=\"h5p-iframe\" lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -203,44 +206,44 @@ pub async fn render_editor(
     let mut iframe_css: Vec<String> = manifest
         .core_styles
         .iter()
-        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .map(|s| state.prefixed(&format!("/h5p/core/{s}?version={ver}")))
         .collect();
     iframe_css.extend(
         manifest
             .editor_styles
             .iter()
-            .map(|s| format!("/h5p/editor/{s}?version={ver}")),
+            .map(|s| state.prefixed(&format!("/h5p/editor/{s}?version={ver}"))),
     );
 
     let mut iframe_js: Vec<String> = manifest
         .editor_core_scripts
         .iter()
-        .map(|s| format!("/h5p/core/{s}?version={ver}"))
+        .map(|s| state.prefixed(&format!("/h5p/core/{s}?version={ver}")))
         .collect();
     iframe_js.extend(
         manifest
             .editor_scripts
             .iter()
-            .map(|s| format!("/h5p/editor/{s}?version={ver}")),
+            .map(|s| state.prefixed(&format!("/h5p/editor/{s}?version={ver}"))),
     );
 
     let integration = json!({
-        "url": "/h5p",
-        "urlLibraries": format!("/h5p/libraries/{session_id}"),
-        "libraryUrl": "/h5p/core/js",
+        "url": state.prefixed("/h5p"),
+        "urlLibraries": state.prefixed(&format!("/h5p/libraries/{session_id}")),
+        "libraryUrl": state.prefixed("/h5p/core/js"),
         "pluginCacheBuster": format!("?version={ver}"),
         "postUserStatistics": false,
         "saveFreq": false,
         "hubIsEnabled": true,
         "fullscreenDisabled": 0,
-        "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+        "ajaxPath": state.prefixed(&format!("/h5p/ajax/{session_id}?action=")),
         "ajax": {
-            "contentUserData": format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId"),
-            "setFinished": format!("/h5p/ajax/{session_id}?action=set-finished")
+            "contentUserData": state.prefixed(&format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId")),
+            "setFinished": state.prefixed(&format!("/h5p/ajax/{session_id}?action=set-finished"))
         },
         "l10n": { "H5P": default_client_l10n() },
         "editor": {
-            "ajaxPath": format!("/h5p/ajax/{session_id}?action="),
+            "ajaxPath": state.prefixed(&format!("/h5p/ajax/{session_id}?action=")),
             "apiVersion": {
                 "majorVersion": manifest.core_api_major,
                 "minorVersion": manifest.core_api_minor
@@ -249,12 +252,12 @@ pub async fn render_editor(
             "copyrightSemantics": default_copyright_semantics(),
             "metadataSemantics": default_metadata_semantics(),
             "fileIcon": {
-                "path": format!("/h5p/editor/images/binary-file.png?version={ver}"),
+                "path": state.prefixed(&format!("/h5p/editor/images/binary-file.png?version={ver}")),
                 "width": 100,
                 "height": 100
             },
-            "filesPath": format!("/h5p/content/{session_id}"),
-            "libraryUrl": "/h5p/editor/",
+            "filesPath": state.prefixed(&format!("/h5p/content/{session_id}")),
+            "libraryUrl": state.prefixed("/h5p/editor/"),
             "nodeVersionId": session_id,
             "language": lang,
             "enableContentHub": false
@@ -264,19 +267,25 @@ pub async fn render_editor(
     let host_styles: Vec<String> = manifest
         .core_styles
         .iter()
-        .map(|s| format!(r#"<link rel="stylesheet" href="/h5p/core/{s}?version={ver}">"#))
+        .map(|s| {
+            let u = state.prefixed(&format!("/h5p/core/{s}?version={ver}"));
+            format!(r#"<link rel="stylesheet" href="{u}">"#)
+        })
         .collect();
     let mut host_scripts: Vec<String> = manifest
         .editor_core_scripts
         .iter()
-        .map(|s| format!(r#"<script src="/h5p/core/{s}?version={ver}"></script>"#))
+        .map(|s| {
+            let u = state.prefixed(&format!("/h5p/core/{s}?version={ver}"));
+            format!(r#"<script src="{u}"></script>"#)
+        })
         .collect();
-    host_scripts.push(format!(
-        r#"<script src="/h5p/editor/scripts/h5peditor-editor.js?version={ver}"></script>"#
+    let editor_host_js = state.prefixed(&format!(
+        "/h5p/editor/scripts/h5peditor-editor.js?version={ver}"
     ));
-    host_scripts.push(format!(
-        r#"<script src="/h5p/editor/language/en.js?version={ver}"></script>"#
-    ));
+    host_scripts.push(format!(r#"<script src="{editor_host_js}"></script>"#));
+    let editor_lang_js = state.prefixed(&format!("/h5p/editor/language/en.js?version={ver}"));
+    host_scripts.push(format!(r#"<script src="{editor_lang_js}"></script>"#));
 
     let integration_json =
         escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
@@ -285,7 +294,7 @@ pub async fn render_editor(
         "params": serde_json::to_string(&initial_params_obj).unwrap_or_else(|_| "{}".into())
     });
     let init_json = escape_json_for_script(&serde_json::to_string(&init_obj).unwrap_or_default());
-    let reporter_script = client_error_reporter_script(&session_id, "editor");
+    let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "editor");
 
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\

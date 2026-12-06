@@ -65,6 +65,7 @@ fn main() {
             commands::save_document_as_dialog,
             commands::switch_library_set,
             commands::set_dirty,
+            commands::reset_learner_state,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");

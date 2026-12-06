@@ -177,6 +177,12 @@ impl WorkspaceManager {
         arc.write().dirty = dirty;
         Ok(())
     }
+
+    pub fn reset_user_data(&self, session_id: &str) -> Result<()> {
+        let arc = self.get_session(session_id)?;
+        arc.write().user_data.clear();
+        Ok(())
+    }
 }
 
 impl WorkspaceManager {

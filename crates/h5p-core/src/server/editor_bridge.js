@@ -37,7 +37,7 @@
         if (typeof window.__h5pReportClientError === 'function') {
           window.__h5pReportClientError(msg, url, line);
         } else {
-          fetch('/h5p/client-log/' + H5PEditor.contentId, {
+          fetch(H5PIntegration.url + '/client-log/' + H5PEditor.contentId, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -82,6 +82,7 @@
   });
 
   window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'h5p-set-width') {
