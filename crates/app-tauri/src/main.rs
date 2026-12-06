@@ -2,12 +2,13 @@
 
 mod commands;
 mod menu;
+mod windows;
 
 use commands::StudioState;
-use h5p_core::{CoreAssetManifest, H5pAssetPaths, WorkspaceManager};
-use std::collections::{HashMap, HashSet};
+use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
@@ -16,10 +17,11 @@ fn main() {
         .with_env_filter("h5p_core=info,h5p_studio_app=info")
         .init();
 
-    let initial_file = std::env::args()
+    let initial_files: VecDeque<PathBuf> = std::env::args()
         .skip(1)
         .map(PathBuf::from)
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file());
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file())
+        .collect();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -47,9 +49,11 @@ fn main() {
             app.manage(StudioState {
                 workspace,
                 server,
-                initial_file: Arc::new(Mutex::new(initial_file)),
+                pending_open_files: Arc::new(Mutex::new(initial_files)),
+                window_initial_files: Arc::new(Mutex::new(HashMap::new())),
                 window_sessions: Arc::new(Mutex::new(HashMap::new())),
                 closing_windows: Mutex::new(HashSet::new()),
+                window_counter: AtomicUsize::new(1),
                 quitting: AtomicBool::new(false),
             });
 
@@ -57,20 +61,36 @@ fn main() {
             app.set_menu(app_menu)?;
             app.on_menu_event(|handle, event| {
                 let id = event.id().as_ref();
-                if id == "app_quit" {
-                    let state = handle.state::<StudioState>();
-                    let first_label = state.window_sessions.lock().unwrap().keys().next().cloned();
-                    if let Some(label) = first_label {
-                        state.quitting.store(true, Ordering::SeqCst);
-                        if let Some(win) = handle.get_webview_window(&label) {
-                            let _ = win.emit("close-requested", ());
+                match id {
+                    "app_quit" => {
+                        let state = handle.state::<StudioState>();
+                        let first_label =
+                            state.window_sessions.lock().unwrap().keys().next().cloned();
+                        if let Some(label) = first_label {
+                            state.quitting.store(true, Ordering::SeqCst);
+                            let _ = handle.emit_to(&label, "close-requested", ());
+                        } else {
+                            handle.exit(0);
                         }
-                    } else {
-                        handle.exit(0);
                     }
-                    return;
+                    "file_new" => {
+                        let state = handle.state::<StudioState>();
+                        let label = state.next_window_label();
+                        let _ = windows::spawn_document_window(handle, &label);
+                    }
+                    "file_open" => {
+                        let h = handle.clone();
+                        let focused = windows::focused_window(handle);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = commands::open_file_dialog_from_menu(h, focused).await;
+                        });
+                    }
+                    _ => {
+                        if let Some(win) = windows::focused_window(handle) {
+                            let _ = handle.emit_to(win.label(), "menu-action", id);
+                        }
+                    }
                 }
-                let _ = handle.emit("menu-action", id);
             });
             Ok(())
         })
@@ -89,7 +109,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap_app,
             commands::new_document,
-            commands::open_document,
             commands::open_document_dialog,
             commands::confirm_unsaved,
             commands::close_window,
@@ -111,17 +130,32 @@ fn main() {
             if let Some(label) = first_label {
                 api.prevent_exit();
                 state.quitting.store(true, Ordering::SeqCst);
-                if let Some(win) = handle.get_webview_window(&label) {
-                    let _ = win.emit("close-requested", ());
-                }
+                let _ = handle.emit_to(&label, "close-requested", ());
             }
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
-            if let Some(url) = urls.first() {
-                if let Ok(path) = url.to_file_path() {
-                    let _ = handle.emit("open-file-path", path.to_string_lossy().to_string());
+            let paths: Vec<PathBuf> = urls
+                .into_iter()
+                .filter_map(|u| u.to_file_path().ok())
+                .collect();
+            if paths.is_empty() {
+                return;
+            }
+            let state = handle.state::<StudioState>();
+            let has_ready_window = !state.window_sessions.lock().unwrap().is_empty();
+            if !has_ready_window {
+                let mut q = state.pending_open_files.lock().unwrap();
+                for p in paths {
+                    q.push_back(p);
                 }
+            } else {
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    for p in paths {
+                        let _ = commands::open_path_in_app(&h, None, p, LibrarySet::V128).await;
+                    }
+                });
             }
         }
         _ => {}

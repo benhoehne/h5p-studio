@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 2 — Native macOS Desktop UX & Multi-Window (`crates/app-tauri` + `ui/`)
-- **Active Work Package:** `WP-22` — Multi-window document model (`D14`, `D18`)
-- **Branch:** `wp-22-multi-window` (from `main` after merging `WP-21`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-22`–`WP-24` remaining).
-- **Current Point in Implementation:** `WP-21` verified, merged, and pushed. Starting `WP-22` (multi-window capability `["main", "doc-*"]`, Rust-owned window->session routing, pure target-window chooser, focused-window menu routing, and Finder multi-file open queue).
+- **Active Work Package:** `WP-23` — Crash recovery
+- **Branch:** `wp-23-crash-recovery` (from `main` after merging `WP-22`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-23`, `WP-24` remaining).
+- **Current Point in Implementation:** `WP-22` verified, merged, and pushed. Starting `WP-23` (persistent workspace root `<app data>/workspaces`, atomic `session.json` metadata, 30 s autosave, startup orphan pruning & recovery UI, single-instance guard per Q7).
 
 ---
 
@@ -41,8 +41,8 @@
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
   - [x] **WP-20** Reliable dirty tracking (`D7`) — *completed, merged & pushed*
   - [x] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`) — *completed, merged & pushed*
-  - [ ] **WP-22** Multi-window document model (`D14`, `D18`) ← **IN PROGRESS**
-  - [ ] **WP-23** Crash recovery *(blocked on Q7)*
+  - [x] **WP-22** Multi-window document model (`D14`, `D18`) — *completed, merged & pushed*
+  - [ ] **WP-23** Crash recovery ← **IN PROGRESS** *(blocked on Q7)*
   - [ ] **WP-24** Settings persistence and macOS polish
 - [ ] **Phase 3 — Core 1.28-Safe Exporter & CLI**
   - [ ] **WP-30** Exporter design
@@ -256,12 +256,26 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Update `crates/app-tauri/capabilities/default.json` `windows` to `["main", "doc-*"]`.
-- [ ] **Step 2:** Make `window.label() -> session_id` the single source of truth for all document commands (`apply_preview_state`, `save_document`, `save_document_as_dialog`, `switch_library_set`, `set_dirty`, `reset_learner_state`); remove `session_id`/`previous_session_id` command args from Rust and UI.
-- [ ] **Step 3:** Add pure, testable `choose_open_target(windows, asking_label, target_path) -> OpenTarget` (`Focus(label)` / `Reuse(label)` / `NewWindow`) and `WebviewWindowBuilder` helper for `doc-<counter>` windows.
-- [ ] **Step 4:** Route document menu actions via `emit_to` to only the focused window; handle New, Open, and Quit directly in Rust.
-- [ ] **Step 5:** Replace single `initial_file` & `open-file-path` event with a `pending_open_files: VecDeque<PathBuf>` queue drained on `bootstrap_app` and `RunEvent::Opened`.
-- [ ] **Step 6:** Add unit tests for `choose_open_target` (all 3 cases) and multi-path cold-start queue; verify `grep -n 'sessionId\|previousSessionId' ui/src/main.ts` shows no command args.
+- [x] **Step 1:** Update `crates/app-tauri/capabilities/default.json` `windows` to `["main", "doc-*"]`.
+- [x] **Step 2:** Make `window.label() -> session_id` the single source of truth for all document commands (`apply_preview_state`, `save_document`, `save_document_as_dialog`, `switch_library_set`, `set_dirty`, `reset_learner_state`); remove `session_id`/`previous_session_id` command args from Rust and UI.
+- [x] **Step 3:** Add pure, testable `choose_open_target(windows, asking_label, target_path) -> OpenTarget` (`Focus(label)` / `Reuse(label)` / `NewWindow`) and `WebviewWindowBuilder` helper for `doc-<counter>` windows.
+- [x] **Step 4:** Route document menu actions via `emit_to` to only the focused window; handle New, Open, and Quit directly in Rust.
+- [x] **Step 5:** Replace single `initial_file` & `open-file-path` event with a `pending_open_files: VecDeque<PathBuf>` queue drained on `bootstrap_app` and `RunEvent::Opened`.
+- [x] **Step 6:** Add unit tests for `choose_open_target` (all 3 cases) and multi-path cold-start queue; verify `grep -n 'sessionId\|previousSessionId' ui/src/main.ts` shows no command args.
+
+---
+
+## Current Work Package: WP-23 — Crash recovery
+
+**Goal:** Persist active session workspaces under `<app data>/workspaces/<uuid>/` with atomic `session.json` metadata, autosave dirty editor state every 30 s, enforce single-instance startup (Q7), prune clean/corrupt orphaned folders, and offer native Recover/Discard dialogs for crashed dirty documents on startup.
+
+### Checklist
+
+- [ ] **Step 1:** Add `tauri-plugin-single-instance` (Q7) and persistent `workspaces_root` support in `WorkspaceManager` (`with_workspaces_root` + default temp root for existing tests) where session dirs are deleted only on explicit `close_session`.
+- [ ] **Step 2:** Write `<work_dir>/session.json` atomically (`tmp` -> `rename`) on open, dirty flip, `apply_editor_state`, and save.
+- [ ] **Step 3:** Implement `scan_recoverable()` (keeps dirty orphans, removes clean/corrupt orphans), `recover_session(id)` (reopens folder marked dirty with original `source_path`), and `discard_recoverable(id)`.
+- [ ] **Step 4:** Add Tauri commands `list_recoverable`, `recover_document`, `discard_recoverable`, and `confirm_recover`; wire startup recovery prompt and 30 s dirty autosave (`AUTOSAVE_INTERVAL_MS = 30_000`) in `ui/src/main.ts` (without refreshing preview frame).
+- [ ] **Step 5:** Add Rust tests (`tests/crash_recovery.rs`) covering crash -> recover `content.json` + `source_path` + `dirty`, explicit close leaves no folder, and folder without `session.json` is pruned on startup.
 
 ---
 
@@ -389,6 +403,12 @@
   - `crates/app-tauri/src/{commands.rs,main.rs,menu.rs}`: added per-window `window_sessions` map (`D15`), native `confirm_unsaved` (`Save` / `Don't Save` / `Cancel`), `close_window` & `cancel_quit`, `WindowEvent::CloseRequested` & `RunEvent::ExitRequested` guards, and custom `app_quit` menu item (`CmdOrCtrl+Q`).
   - `ui/src/main.ts`: added `guardUnsaved()`, removed all `window.confirm` calls, wired `close-requested`.
   - Added `crates/h5p-core/tests/session_lifecycle.rs` and `bootstrap_for_window_returns_same_session_on_second_call`; all 35 workspace tests passed with zero warnings.
+  - Merged `wp-21-unsaved-guard` into `main` and pushed (`27f1661`).
+- **WP-22 Steps 1–6 (Completed):**
+  - `crates/app-tauri/capabilities/default.json`: expanded `"windows"` to `["main", "doc-*"]`.
+  - `crates/app-tauri/src/windows.rs`: added pure `choose_open_target` (`Focus`/`Reuse`/`NewWindow`), `spawn_document_window`, `focused_window`, and 3 unit tests.
+  - `crates/app-tauri/src/{commands.rs,main.rs}` & `ui/src/main.ts`: made `window.label() -> session_id` the single source of truth (removed `session_id`/`previous_session_id` from all commands), routed document menu actions via `emit_to` to focused window, handled New/Open/Quit in Rust, replaced single `initial_file` + `open-file-path` with `pending_open_files` multi-file queue + `document-loaded` event.
+  - All 39 workspace tests passed with zero warnings; `grep -n 'sessionId\|previousSessionId' ui/src/main.ts` shows zero command arguments.
 
 ---
 

@@ -103,7 +103,7 @@ function loadSessionFrames(doc: DocumentSummary) {
 function setDirtyState(dirty: boolean) {
   if (!currentDoc || currentDoc.dirty === dirty) return;
   currentDoc.dirty = dirty;
-  void invoke('set_dirty', { sessionId: currentDoc.sessionId, dirty });
+  void invoke('set_dirty', { dirty });
   void updateChrome();
 }
 
@@ -217,7 +217,6 @@ async function syncAndRefreshPreview() {
   try {
     const payload = await requestEditorContent(false);
     currentDoc = await invoke<DocumentSummary>('apply_preview_state', {
-      sessionId: currentDoc.sessionId,
       payload,
     });
     void updateChrome();
@@ -248,60 +247,20 @@ async function guardUnsaved(): Promise<boolean> {
 }
 
 async function doNew() {
-  if (!(await guardUnsaved())) {
-    return;
-  }
   try {
-    const libSet = ($selLibset.value as LibrarySet) || 'v128';
-    const doc = await invoke<DocumentSummary>('new_document', {
-      librarySet: libSet,
-      previousSessionId: currentDoc?.sessionId ?? null,
-    });
-    setStatus('Created new H5P document');
-    loadSessionFrames(doc);
+    await invoke('new_document');
+    setStatus('Opened new H5P window');
   } catch (err) {
     setStatus(`New failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
   }
 }
 
 async function doOpenDialog() {
-  if (!(await guardUnsaved())) {
-    return;
-  }
   try {
     setStatus('Opening…');
     const libSet = ($selLibset.value as LibrarySet) || 'v128';
-    const t0 = performance.now();
-    const doc = await invoke<DocumentSummary | null>('open_document_dialog', {
-      librarySet: libSet,
-      previousSessionId: currentDoc?.sessionId ?? null,
-    });
-    if (doc) {
-      setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
-      loadSessionFrames(doc);
-    } else {
-      setStatus('Open canceled');
-    }
-  } catch (err) {
-    setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
-  }
-}
-
-async function doOpenPath(path: string) {
-  if (!(await guardUnsaved())) {
-    return;
-  }
-  try {
-    setStatus('Opening…');
-    const libSet = ($selLibset.value as LibrarySet) || 'v128';
-    const t0 = performance.now();
-    const doc = await invoke<DocumentSummary>('open_document', {
-      path,
-      librarySet: libSet,
-      previousSessionId: currentDoc?.sessionId ?? null,
-    });
-    setStatus(`Opened in ${Math.round(performance.now() - t0)} ms`, 'ok');
-    loadSessionFrames(doc);
+    const opened = await invoke<boolean>('open_document_dialog', { librarySet: libSet });
+    setStatus(opened ? 'Opened document' : 'Open canceled', opened ? 'ok' : '');
   } catch (err) {
     setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
   }
@@ -318,15 +277,11 @@ async function doSave(forceSaveAs = false): Promise<boolean> {
       const title =
         (payload.metadata as { title?: string } | null)?.title || currentDoc.title || 'untitled';
       saved = await invoke<DocumentSummary | null>('save_document_as_dialog', {
-        sessionId: currentDoc.sessionId,
         payload,
         suggestedName: title,
       });
     } else {
-      saved = await invoke<DocumentSummary>('save_document', {
-        sessionId: currentDoc.sessionId,
-        payload,
-      });
+      saved = await invoke<DocumentSummary>('save_document', { payload });
     }
     if (saved) {
       currentDoc = saved;
@@ -402,7 +357,7 @@ async function init() {
   document.getElementById('btn-reset-state')?.addEventListener('click', async () => {
     if (!currentDoc) return;
     try {
-      await invoke('reset_learner_state', { sessionId: currentDoc.sessionId });
+      await invoke('reset_learner_state');
       $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}`;
       setStatus('Learner state reset');
     } catch (err) {
@@ -428,7 +383,6 @@ async function init() {
     if (!currentDoc) return;
     const nextSet = $selLibset.value as LibrarySet;
     currentDoc = await invoke<DocumentSummary>('switch_library_set', {
-      sessionId: currentDoc.sessionId,
       librarySet: nextSet,
     });
     setStatus(`Switched library layer to ${nextSet} (0 ms, zero-copy)`, 'ok');
@@ -437,8 +391,6 @@ async function init() {
 
   await listen<string>('menu-action', (event) => {
     switch (event.payload) {
-      case 'file_new': void doNew(); break;
-      case 'file_open': void doOpenDialog(); break;
       case 'file_save': void doSave(false); break;
       case 'file_save_as': void doSave(true); break;
       case 'view_edit': void setViewMode('edit'); break;
@@ -447,8 +399,11 @@ async function init() {
     }
   });
 
-  await listen<string>('open-file-path', (event) => {
-    if (event.payload) void doOpenPath(event.payload);
+  await listen<DocumentSummary>('document-loaded', (event) => {
+    if (event.payload) {
+      setStatus(`Opened ${event.payload.title}`, 'ok');
+      loadSessionFrames(event.payload);
+    }
   });
 
   await listen('close-requested', async () => {

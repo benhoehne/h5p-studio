@@ -1,8 +1,9 @@
+use crate::windows::{choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo};
 use h5p_core::{DocumentSummary, LibrarySet, SavePayload, ServerHandle, WorkspaceManager};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{
@@ -12,27 +13,72 @@ use tauri_plugin_dialog::{
 pub struct StudioState {
     pub workspace: Arc<WorkspaceManager>,
     pub server: ServerHandle,
-    pub initial_file: Arc<Mutex<Option<PathBuf>>>,
+    pub pending_open_files: Arc<Mutex<VecDeque<PathBuf>>>,
+    pub window_initial_files: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub window_sessions: Arc<Mutex<HashMap<String, String>>>,
     pub closing_windows: Mutex<HashSet<String>>,
+    pub window_counter: AtomicUsize,
     pub quitting: AtomicBool,
 }
 
 impl StudioState {
-    /// Returns the existing session for `label` if present, or opens/creates one and stores it.
+    pub fn next_window_label(&self) -> String {
+        let n = self.window_counter.fetch_add(1, Ordering::SeqCst);
+        format!("doc-{n}")
+    }
+
+    pub fn session_id_for_window(&self, label: &str) -> Result<String, String> {
+        self.window_sessions
+            .lock()
+            .unwrap()
+            .get(label)
+            .cloned()
+            .ok_or_else(|| format!("No active session for window `{label}`"))
+    }
+
+    pub fn collect_window_infos(&self) -> Vec<WindowDocInfo> {
+        let pairs: Vec<(String, String)> = self
+            .window_sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        pairs
+            .into_iter()
+            .filter_map(|(label, sid)| {
+                let sum = self.workspace.session_summary(&sid).ok()?;
+                Some(WindowDocInfo {
+                    label,
+                    source_path: sum.source_path.map(PathBuf::from),
+                    dirty: sum.dirty,
+                    has_content_type: sum.main_library.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the existing session for `label` if present, or opens a pre-assigned/queued file
+    /// (or creates a blank document), records `label -> session_id`, and returns any remaining
+    /// queued paths that should spawn additional windows.
     pub fn get_or_create_window_session(
         workspace: &WorkspaceManager,
         window_sessions: &Mutex<HashMap<String, String>>,
-        initial_file: &Mutex<Option<PathBuf>>,
+        window_initial_files: &Mutex<HashMap<String, PathBuf>>,
+        pending_open_files: &Mutex<VecDeque<PathBuf>>,
         label: &str,
-    ) -> Result<DocumentSummary, String> {
+    ) -> Result<(DocumentSummary, Vec<PathBuf>), String> {
         if let Some(existing_sid) = window_sessions.lock().unwrap().get(label).cloned() {
             if let Ok(summary) = workspace.session_summary(&existing_sid) {
-                return Ok(summary);
+                return Ok((summary, Vec::new()));
             }
         }
-        let initial = initial_file.lock().unwrap().take();
-        let doc = if let Some(path) = initial {
+        let assigned = window_initial_files
+            .lock()
+            .unwrap()
+            .remove(label)
+            .or_else(|| pending_open_files.lock().unwrap().pop_front());
+        let doc = if let Some(path) = assigned {
             workspace
                 .open_h5p(&path, LibrarySet::V128)
                 .map_err(|e| e.to_string())?
@@ -45,7 +91,8 @@ impl StudioState {
             .lock()
             .unwrap()
             .insert(label.to_string(), doc.session_id.clone());
-        Ok(doc)
+        let extra: Vec<PathBuf> = pending_open_files.lock().unwrap().drain(..).collect();
+        Ok((doc, extra))
     }
 }
 
@@ -58,23 +105,36 @@ pub struct BootstrapResponse {
 
 #[tauri::command]
 pub async fn bootstrap_app(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, StudioState>,
 ) -> Result<BootstrapResponse, String> {
     let label = window.label().to_string();
     let workspace = state.workspace.clone();
     let window_sessions = state.window_sessions.clone();
-    let initial_file = state.initial_file.clone();
-    let doc = tauri::async_runtime::spawn_blocking(move || {
+    let window_initial_files = state.window_initial_files.clone();
+    let pending_open_files = state.pending_open_files.clone();
+    let (doc, extra_paths) = tauri::async_runtime::spawn_blocking(move || {
         StudioState::get_or_create_window_session(
             &workspace,
             &window_sessions,
-            &initial_file,
+            &window_initial_files,
+            &pending_open_files,
             &label,
         )
     })
     .await
     .map_err(|e| format!("Failed to join bootstrap task: {e}"))??;
+
+    for path in extra_paths {
+        let next_label = state.next_window_label();
+        state
+            .window_initial_files
+            .lock()
+            .unwrap()
+            .insert(next_label.clone(), path);
+        let _ = spawn_document_window(&app, &next_label);
+    }
 
     Ok(BootstrapResponse {
         server_url: state.server.base_url.clone(),
@@ -82,79 +142,97 @@ pub async fn bootstrap_app(
     })
 }
 
-#[tauri::command]
-pub async fn new_document(
-    window: WebviewWindow,
-    state: State<'_, StudioState>,
+pub async fn open_path_in_app(
+    app: &AppHandle,
+    asking_label: Option<&str>,
+    path: PathBuf,
     library_set: LibrarySet,
-    previous_session_id: Option<String>,
-) -> Result<DocumentSummary, String> {
-    let label = window.label().to_string();
-    let prev =
-        previous_session_id.or_else(|| state.window_sessions.lock().unwrap().get(&label).cloned());
-    if let Some(prev_id) = prev {
-        let _ = state.workspace.close_session(&prev_id).await;
+) -> Result<(), String> {
+    let state = app.state::<StudioState>();
+    let infos = state.collect_window_infos();
+    match choose_open_target(&infos, asking_label, &path) {
+        OpenTarget::Focus(label) => {
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+            Ok(())
+        }
+        OpenTarget::Reuse(label) => {
+            let workspace = state.workspace.clone();
+            let open_path = path.clone();
+            let doc = tauri::async_runtime::spawn_blocking(move || {
+                workspace.open_h5p(&open_path, library_set)
+            })
+            .await
+            .map_err(|e| format!("Failed to join open task: {e}"))?
+            .map_err(|e| e.to_string())?;
+            let prev = state
+                .window_sessions
+                .lock()
+                .unwrap()
+                .insert(label.clone(), doc.session_id.clone());
+            if let Some(prev_id) = prev {
+                let _ = state.workspace.close_session(&prev_id).await;
+            }
+            let _ = app.emit_to(&label, "document-loaded", &doc);
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.set_focus();
+            }
+            Ok(())
+        }
+        OpenTarget::NewWindow => {
+            let next_label = state.next_window_label();
+            state
+                .window_initial_files
+                .lock()
+                .unwrap()
+                .insert(next_label.clone(), path);
+            spawn_document_window(app, &next_label).map_err(|e| e.to_string())?;
+            Ok(())
+        }
     }
-    let workspace = state.workspace.clone();
-    let doc = tauri::async_runtime::spawn_blocking(move || workspace.create_new(library_set))
+}
+
+pub async fn open_file_dialog_from_menu(
+    app: AppHandle,
+    parent: Option<WebviewWindow>,
+) -> Result<bool, String> {
+    let mut builder = app.dialog().file().add_filter("H5P Package", &["h5p"]);
+    if let Some(ref win) = parent {
+        builder = builder.set_parent(win);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx
         .await
-        .map_err(|e| format!("Failed to join new_document task: {e}"))?
-        .map_err(|e| e.to_string())?;
-    state
-        .window_sessions
-        .lock()
-        .unwrap()
-        .insert(label, doc.session_id.clone());
-    Ok(doc)
+        .map_err(|_| "Open file dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(false);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Selected file is not a local path: {e}"))?;
+    let asking = parent.as_ref().map(|w| w.label());
+    open_path_in_app(&app, asking, path, LibrarySet::V128).await?;
+    Ok(true)
 }
 
 #[tauri::command]
-pub async fn open_document(
-    window: WebviewWindow,
-    state: State<'_, StudioState>,
-    path: String,
-    library_set: LibrarySet,
-    previous_session_id: Option<String>,
-) -> Result<DocumentSummary, String> {
-    tracing::info!("open_document requested: path={path} library_set={library_set:?}");
-    let workspace = state.workspace.clone();
-    let path_buf = PathBuf::from(&path);
-    let doc =
-        tauri::async_runtime::spawn_blocking(move || workspace.open_h5p(&path_buf, library_set))
-            .await
-            .map_err(|e| format!("Failed to join open task: {e}"))?
-            .map_err(|e| {
-                tracing::warn!("open_document failed for {path}: {e}");
-                e.to_string()
-            })?;
-    let label = window.label().to_string();
-    let prev =
-        previous_session_id.or_else(|| state.window_sessions.lock().unwrap().get(&label).cloned());
-    state
-        .window_sessions
-        .lock()
-        .unwrap()
-        .insert(label, doc.session_id.clone());
-    if let Some(prev_id) = prev {
-        let _ = state.workspace.close_session(&prev_id).await;
-    }
-    tracing::info!(
-        "open_document succeeded: session_id={} main_library={:?}",
-        doc.session_id,
-        doc.main_library
-    );
-    Ok(doc)
+pub async fn new_document(app: AppHandle, state: State<'_, StudioState>) -> Result<(), String> {
+    let label = state.next_window_label();
+    spawn_document_window(&app, &label).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn open_document_dialog(
     app: AppHandle,
     window: WebviewWindow,
-    state: State<'_, StudioState>,
     library_set: LibrarySet,
-    previous_session_id: Option<String>,
-) -> Result<Option<DocumentSummary>, String> {
-    tracing::info!("open_document_dialog invoked (library_set={library_set:?})");
+) -> Result<bool, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -163,47 +241,17 @@ pub async fn open_document_dialog(
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });
-
     let picked = rx
         .await
         .map_err(|_| "Open file dialog closed unexpectedly".to_string())?;
     let Some(file_path) = picked else {
-        tracing::info!("open_document_dialog canceled by user");
-        return Ok(None);
+        return Ok(false);
     };
-    let path = file_path.into_path().map_err(|e| {
-        tracing::warn!("open_document_dialog could not convert selected file to path: {e}");
-        format!("Selected file is not a local path: {e}")
-    })?;
-    tracing::info!("open_document_dialog selected path: {}", path.display());
-
-    let workspace = state.workspace.clone();
-    let open_path = path.clone();
-    let doc =
-        tauri::async_runtime::spawn_blocking(move || workspace.open_h5p(&open_path, library_set))
-            .await
-            .map_err(|e| format!("Failed to join open task: {e}"))?
-            .map_err(|e| {
-                tracing::warn!("open_document_dialog failed for {}: {e}", path.display());
-                e.to_string()
-            })?;
-    let label = window.label().to_string();
-    let prev =
-        previous_session_id.or_else(|| state.window_sessions.lock().unwrap().get(&label).cloned());
-    state
-        .window_sessions
-        .lock()
-        .unwrap()
-        .insert(label, doc.session_id.clone());
-    if let Some(prev_id) = prev {
-        let _ = state.workspace.close_session(&prev_id).await;
-    }
-    tracing::info!(
-        "open_document_dialog opened session_id={} main_library={:?}",
-        doc.session_id,
-        doc.main_library
-    );
-    Ok(Some(doc))
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Selected file is not a local path: {e}"))?;
+    open_path_in_app(&app, Some(window.label()), path, library_set).await?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -275,10 +323,11 @@ pub fn cancel_quit(state: State<'_, StudioState>) {
 
 #[tauri::command]
 pub async fn apply_preview_state(
+    window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
     payload: SavePayload,
 ) -> Result<DocumentSummary, String> {
+    let session_id = state.session_id_for_window(window.label())?;
     let workspace = state.workspace.clone();
     tauri::async_runtime::spawn_blocking(move || workspace.apply_editor_state(&session_id, payload))
         .await
@@ -288,10 +337,11 @@ pub async fn apply_preview_state(
 
 #[tauri::command]
 pub async fn save_document(
+    window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
     payload: SavePayload,
 ) -> Result<DocumentSummary, String> {
+    let session_id = state.session_id_for_window(window.label())?;
     state
         .workspace
         .save_session(&session_id, payload, None)
@@ -304,10 +354,10 @@ pub async fn save_document_as_dialog(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
     payload: SavePayload,
     suggested_name: Option<String>,
 ) -> Result<Option<DocumentSummary>, String> {
+    let session_id = state.session_id_for_window(window.label())?;
     let mut dialog = app
         .dialog()
         .file()
@@ -347,10 +397,11 @@ pub async fn save_document_as_dialog(
 
 #[tauri::command]
 pub fn switch_library_set(
+    window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
     library_set: LibrarySet,
 ) -> Result<DocumentSummary, String> {
+    let session_id = state.session_id_for_window(window.label())?;
     state
         .workspace
         .set_library_set(&session_id, library_set)
@@ -359,10 +410,11 @@ pub fn switch_library_set(
 
 #[tauri::command]
 pub fn set_dirty(
+    window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
     dirty: bool,
 ) -> Result<(), String> {
+    let session_id = state.session_id_for_window(window.label())?;
     state
         .workspace
         .set_dirty(&session_id, dirty)
@@ -371,9 +423,10 @@ pub fn set_dirty(
 
 #[tauri::command]
 pub fn reset_learner_state(
+    window: WebviewWindow,
     state: State<'_, StudioState>,
-    session_id: String,
 ) -> Result<(), String> {
+    let session_id = state.session_id_for_window(window.label())?;
     state
         .workspace
         .reset_user_data(&session_id)
@@ -385,8 +438,7 @@ mod tests {
     use super::*;
     use h5p_core::{CoreAssetManifest, H5pAssetPaths};
 
-    #[test]
-    fn bootstrap_for_window_returns_same_session_on_second_call() {
+    fn test_workspace() -> WorkspaceManager {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../h5p-core/tests/data");
         let paths = H5pAssetPaths {
             core_dir: root.join("core"),
@@ -396,14 +448,89 @@ mod tests {
             user_libraries_dir: None,
         };
         let manifest = CoreAssetManifest::embedded_v128().unwrap();
-        let ws = WorkspaceManager::new(paths, manifest).unwrap();
-        let sessions = Mutex::new(HashMap::new());
-        let initial = Mutex::new(None);
+        WorkspaceManager::new(paths, manifest).unwrap()
+    }
 
-        let first = StudioState::get_or_create_window_session(&ws, &sessions, &initial, "main")
-            .expect("first bootstrap");
-        let second = StudioState::get_or_create_window_session(&ws, &sessions, &initial, "main")
-            .expect("second bootstrap");
+    #[test]
+    fn bootstrap_for_window_returns_same_session_on_second_call() {
+        let ws = test_workspace();
+        let sessions = Mutex::new(HashMap::new());
+        let initial_map = Mutex::new(HashMap::new());
+        let pending = Mutex::new(VecDeque::new());
+
+        let (first, extra1) = StudioState::get_or_create_window_session(
+            &ws,
+            &sessions,
+            &initial_map,
+            &pending,
+            "main",
+        )
+        .expect("first bootstrap");
+        let (second, extra2) = StudioState::get_or_create_window_session(
+            &ws,
+            &sessions,
+            &initial_map,
+            &pending,
+            "main",
+        )
+        .expect("second bootstrap");
         assert_eq!(first.session_id, second.session_id);
+        assert!(extra1.is_empty());
+        assert!(extra2.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cold_start_queue_with_two_files_opens_two_distinct_documents() {
+        let ws = test_workspace();
+        let tmp = tempfile::tempdir().unwrap();
+        let p1 = tmp.path().join("first.h5p");
+        let p2 = tmp.path().join("second.h5p");
+
+        for (path, title) in [(&p1, "First Doc"), (&p2, "Second Doc")] {
+            let d = ws.create_new(LibrarySet::V128).unwrap();
+            ws.save_session(
+                &d.session_id,
+                SavePayload {
+                    main_library: "Test.Main 1.1".into(),
+                    params: serde_json::json!({ "text": title }),
+                    metadata: serde_json::json!({ "title": title }),
+                },
+                Some(path.clone()),
+            )
+            .await
+            .unwrap();
+            ws.close_session(&d.session_id).await.unwrap();
+        }
+
+        let sessions = Mutex::new(HashMap::new());
+        let initial_map = Mutex::new(HashMap::new());
+        let pending = Mutex::new(VecDeque::from(vec![p1.clone(), p2.clone()]));
+
+        let (main_doc, extra) = StudioState::get_or_create_window_session(
+            &ws,
+            &sessions,
+            &initial_map,
+            &pending,
+            "main",
+        )
+        .unwrap();
+        assert_eq!(main_doc.title, "First Doc");
+        assert_eq!(extra, vec![p2.clone()]);
+
+        initial_map
+            .lock()
+            .unwrap()
+            .insert("doc-1".into(), extra[0].clone());
+        let (doc1, extra2) = StudioState::get_or_create_window_session(
+            &ws,
+            &sessions,
+            &initial_map,
+            &pending,
+            "doc-1",
+        )
+        .unwrap();
+        assert_eq!(doc1.title, "Second Doc");
+        assert!(extra2.is_empty());
+        assert_ne!(main_doc.session_id, doc1.session_id);
     }
 }

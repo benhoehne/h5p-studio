@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for H5P Studio main window",
-  "windows": ["main"],
+  "description": "Default capability for H5P Studio document windows",
+  "windows": ["main", "doc-*"],
   "permissions": [
     "core:default",
     "dialog:default"
