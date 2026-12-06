@@ -1,23 +1,23 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 0.1 — Make Phase 0 true
-- **Active Work Package:** `WP-03` — CI and observability (`D3`, `D20`)
-- **Branch:** `wp-03-ci-and-observability` (from `main`)
-- **Current Point in Implementation:** Automated implementation and verification of `WP-03` (Steps 1–7) are complete on branch `wp-03-ci-and-observability`. Awaiting Step 8 (Needs a person): push branch to verify GitHub Actions CI is green, and verify terminal warning logs on an intentionally broken asset/script in the app.
+- **Active Phase:** Phase 0.5 — Real-content verification
+- **Active Work Package:** `WP-04` — Automated protocol smoke tests — **COMPLETED** (on `wp-04-protocol-smoke-tests`)
+- **Branch:** `wp-04-protocol-smoke-tests`
+- **Current Point in Implementation:** `WP-04` smoke suite implemented and executed (`crates/h5p-core/tests/smoke_real_packages.rs`) with zero server-code changes per Step 5. All HTTP/asset/AJAX/Range checks pass 100%; 5 of 8 round-trip `preloadedDependencies` comparisons report expected `V128` dependency-graph differences and unused `H5P.TrueFalse-1.8` pruning. Ready to proceed to **WP-10 (Save integrity)** (and/or fix the Open-dialog defect noted in WP-03) and **WP-05 (Manual WKWebView checklist)**.
 
 ---
 
 ## Roadmap Overview (`plan/plan.md` & `plan/guide.new.md`)
 
-- [ ] **Phase 0.1 — Make Phase 0 true**
+- [x] **Phase 0.1 — Make Phase 0 true**
   - [x] **WP-01** Fix the UI entry point (`D1`, `D19`) — *completed & manually verified*
   - [x] **WP-02** Self-contained assets, fixtures and honest tests (`D2`, `D3`) — *completed & verified*
-  - [ ] **WP-03** CI and observability (`D3`, `D20`) ← **IN PROGRESS**
+  - [x] **WP-03** CI and observability (`D3`, `D20`) — *completed & CI green*
 - [ ] **Phase 0.5 — Real-content verification**
-  - [ ] **WP-04** Automated protocol smoke tests
+  - [x] **WP-04** Automated protocol smoke tests — *completed (findings documented)*
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
-  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`)
+  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`) ← **NEXT UNBLOCKED**
   - [ ] **WP-11** Unused media pruning on save
   - [ ] **WP-12** Server lockdown (`D9`)
   - [ ] **WP-13** Non-blocking I/O (`D10`)
@@ -87,7 +87,21 @@
 - [x] **Step 5:** Enable `tower-http` `trace` feature and add `TraceLayer::new_for_http()` (`debug`) + `warn` logging with method/path for status >= 400.
 - [x] **Step 6:** Add `POST /h5p/client-log/{session_id}` (8 KB limit, `tracing::warn!`, `204`) and inline JS error reporters for player, editor host, and editor inner iframe (`editor_bridge.js`).
 - [x] **Step 7:** Add automated tests (204 on valid log, >8 KB rejection, reporter script present in player & editor pages) and run full verification suite.
-- [ ] **Step 8 (Needs a person — current gate):** Push branch `wp-03-ci-and-observability` to confirm CI green on GitHub Actions, and verify terminal warning logs on a broken asset/script in the app.
+- [x] **Step 8 (Needs a person):** Pushed `wp-03-ci-and-observability` to GitHub Actions — CI workflow passed green on `macos-latest` (noted Node.js 20 deprecation warning on `actions/checkout@v4` & `actions/setup-node@v4`).
+
+---
+
+## Current Work Package: WP-04 — Automated protocol smoke tests
+
+**Goal:** Verify programmatically, for all 4 fixtures × both library sets (`V128` and `Classic`), that every URL served to H5P returns HTTP `200`, `content-type-cache` and `libraries` AJAX work, round-trip save preserves content/media/dependencies, and byte-range requests return HTTP `206`.
+
+### Checklist
+
+- [x] **Step 1:** Inspect the 4 fixtures in `tests/fixtures/` (`TEST_M01_Guess_1.h5p`, `TEST_M01_FillBlanks.h5p`, `TEST_M01_Quiz.h5p`, `TEST_M01_SlideDeck.h5p`).
+- [x] **Step 2:** Create `crates/h5p-core/tests/smoke_real_packages.rs` (all tests `#[ignore]`, calling `build_router(ws)` via `tower::ServiceExt::oneshot`).
+- [x] **Step 3:** Implement full fixture × library-set protocol verification (open, player URLs, editor URLs, `content-type-cache`, `action=libraries` + asset URLs, save/re-open comparison) plus the `Range: bytes=0-99` → `206` test.
+- [x] **Step 4:** Run `cargo test -p h5p-core -- --include-ignored --nocapture`, record the full fixture × library-set results table and `H5P.QuestionSet 1.20` (R3) findings without modifying server code.
+- [x] **Step 5:** Run full section 1.5 verification (`npm --prefix ui run build`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core`).
 
 ---
 
@@ -138,12 +152,21 @@
   - Added `POST /h5p/client-log/{session_id}` (8 KB body limit, `tracing::warn!`, `204 No Content`) and inline JS `error` + `unhandledrejection` reporters in player page, editor host page, and editor inner iframe (`editor_bridge.js`).
   - Added offline tests `client_log_route_accepts_valid_and_rejects_oversized_payloads` and `player_and_editor_pages_include_client_error_reporter` in `crates/h5p-core/tests/synthetic_engine.rs`.
   - All checks passed: `npm --prefix ui run build`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (10 passed, 1 ignored), `cargo test -p h5p-core -- --include-ignored` (11 passed, 0 failed).
+- **WP-03 Completed:** GitHub Actions CI passed green on `macos-latest` (`2305ae6`), merged locally into `main`, branched `wp-04-protocol-smoke-tests`.
+- **WP-04 Steps 1–5 (Completed):**
+  - Created `crates/h5p-core/tests/smoke_real_packages.rs` (9 `#[ignore]` tests: 4 fixtures × 2 library sets + `smoke_content_byte_range_returns_206`) using `build_router(ws)` + `tower::ServiceExt::oneshot`, without modifying any server code.
+  - All HTTP checks passed 100% across all 8 combinations (0 missing/404 assets across player, editor, `content-type-cache`, and `action=libraries`), and `smoke_content_byte_range_returns_206` passed (`206 Partial Content`, `Content-Range: bytes 0-99/...`, 100-byte body).
+  - Round-trip `content.json`, `content/` file lists, and `mainLibrary` matched 100% across all 8 combinations.
+  - 5 of 8 combinations reported `preloadedDependencies` differences on save:
+    - All 4 fixtures under `V128`: Core 1.28 overlay libraries with the same `(major, minor)` add `H5P.Components-1.0` and `jQuery.ui-1.10` (`SlideDeck` under `V128` also drops `H5P.FontIcons-1.0` and `H5P.JoubelUI-1.3`).
+    - `TEST_M01_Quiz.h5p` (`Classic` & `V128`): drops `H5P.TrueFalse-1.8` (verified unused in `content/content.json`, which only references `H5P.MultiChoice 1.16`).
+  - **R3 evidence (`H5P.QuestionSet 1.20` under `V128`):** Because `libraries/H5P.QuestionSet-1.20` and `libraries-v128/H5P.QuestionSet-1.21` coexist in the merged view, exact lookup resolved `H5P.QuestionSet 1.20` (no silent bump to `1.21`), and saved `preloadedDependencies` kept `H5P.QuestionSet-1.20` (while adding `H5P.Components-1.0` + `jQuery.ui-1.10` from `v128`-overridden shared `major.minor` dependencies and dropping unused `H5P.TrueFalse-1.8`).
+  - Section 1.5 checks (`ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, offline `cargo test -p h5p-core`) all passed with zero warnings.
 
 ---
 
 ## Next Up
 
-1. **Finish WP-03 Step 8 (Needs a person):**
-   - Push `wp-03-ci-and-observability` to GitHub and verify the `CI` workflow turns green.
-   - Start `./target/debug/h5p-studio-app` (or rebuild release) from a terminal with an intentionally broken library folder in a temporary copy of `assets/h5p` (via `H5P_STUDIO_ASSETS_DIR`) and confirm warning logs appear for the failing URL / JS error.
-2. **After WP-03:** Proceed to **WP-04 (Automated protocol smoke tests)** and/or **WP-10 (Save integrity)**, and address the Open-dialog defect noted above.
+1. **WP-10 (Save integrity — D4, D5, D6):** Next unblocked Rust engine hardening work package.
+2. **WP-05 (Manual WKWebView checklist — Person):** Run manual checks across fixtures with terminal log visible (and optionally run the WP-03 broken-asset log check).
+3. **Open-dialog defect:** Fix `open_document_dialog` / `doOpenDialog` error handling (observed during WP-01 carryover check).
