@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 0.1 — Make Phase 0 true
-- **Active Work Package:** `WP-02` — Self-contained assets, fixtures and honest tests (`D2`, `D3`)
-- **Branch:** `wp-02-assets-fixtures-tests` (from `main` after merging `WP-01`)
-- **Current Point in Implementation:** `WP-01` verified working in the release app and completed. Transitioning to `WP-02`: committing/merging `WP-01` locally, creating branch `wp-02-assets-fixtures-tests`, and starting Steps 1–3 (asset and fixture sync scripts).
+- **Active Phase:** Phase 0.1 — Make Phase 0 true (moving to Phase 0.5 / Phase 1 or WP-03 pending Q6)
+- **Active Work Package:** `WP-02` — Self-contained assets, fixtures and honest tests (`D2`, `D3`) — **COMPLETED**
+- **Branch:** `wp-02-assets-fixtures-tests` (merged locally into `main`, not pushed)
+- **Current Point in Implementation:** `WP-01` and `WP-02` are complete and verified. Next unblocked work packages: **WP-04** (Automated protocol smoke tests) and **WP-10** (Save integrity). **WP-03** (CI & observability) is waiting on owner decision **Q6** (installing `rustfmt`/`clippy`).
 
 ---
 
@@ -11,13 +11,13 @@
 
 - [ ] **Phase 0.1 — Make Phase 0 true**
   - [x] **WP-01** Fix the UI entry point (`D1`, `D19`) — *completed & manually verified*
-  - [ ] **WP-02** Self-contained assets, fixtures and honest tests (`D2`, `D3`) ← **IN PROGRESS**
+  - [x] **WP-02** Self-contained assets, fixtures and honest tests (`D2`, `D3`) — *completed & verified*
   - [ ] **WP-03** CI and observability (`D3`, `D20`) *(blocked on Q6 for formatter/linter)*
 - [ ] **Phase 0.5 — Real-content verification**
-  - [ ] **WP-04** Automated protocol smoke tests
+  - [ ] **WP-04** Automated protocol smoke tests ← **NEXT UNBLOCKED**
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
-  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`)
+  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`) *(also unblocked)*
   - [ ] **WP-11** Unused media pruning on save
   - [ ] **WP-12** Server lockdown (`D9`)
   - [ ] **WP-13** Non-blocking I/O (`D10`)
@@ -60,17 +60,17 @@
 
 ### Checklist
 
-- [ ] **Step 1:** Copy `fetch-h5p-core.sh` and `sync-libraries-v128.sh` from `Lumi_v128/scripts/` into `scripts/` (executable).
-- [ ] **Step 2:** Add stopgap `scripts/sync-libraries-classic.sh` (copies `<path>/libraries` into `assets/h5p/libraries`, default `../Lumi_v128/assets/h5p`).
-- [ ] **Step 3:** Add `scripts/sync-fixtures.sh` (copies the 4 `.h5p` fixtures into `tests/fixtures/`) and add `tests/fixtures/` to `.gitignore`.
-- [ ] **Step 4:** Run all four scripts and record resulting folder sizes and library counts.
-- [ ] **Step 5:** Remove `../Lumi_v128/assets/h5p` candidates from `crates/h5p-core/src/manifest.rs`.
-- [ ] **Step 6:** Create committed synthetic library set under `crates/h5p-core/tests/data/`.
-- [ ] **Step 7:** Add synthetic test helper (`WorkspaceManager` + temp `.h5p` builder using `zip`).
-- [ ] **Step 8:** Add offline synthetic engine tests (scan counts, layer precedence, version resolution/fallback, dependency ordering, zip-slip `UnsafeArchivePath`, create/apply/save/re-open round-trip).
-- [ ] **Step 9:** Update `crates/h5p-core/tests/integration_v128.rs` to locate assets/fixtures via `H5P_STUDIO_ASSETS_DIR` or `env!("CARGO_MANIFEST_DIR")`, mark `#[ignore = "..."]`, and `panic!` on missing paths.
-- [ ] **Step 10:** Update Quick Start in `README.md`.
-- [ ] **Step 11:** Run all WP-02 "Done when" and section 1.5 verification checks.
+- [x] **Step 1:** Copy `fetch-h5p-core.sh` and `sync-libraries-v128.sh` from `Lumi_v128/scripts/` into `scripts/` (executable).
+- [x] **Step 2:** Add stopgap `scripts/sync-libraries-classic.sh` (copies `<path>/libraries` into `assets/h5p/libraries`, default `../Lumi_v128/assets/h5p`).
+- [x] **Step 3:** Add `scripts/sync-fixtures.sh` (copies the 4 `.h5p` fixtures into `tests/fixtures/`) and add `tests/fixtures/` to `.gitignore`.
+- [x] **Step 4:** Run all four scripts and record resulting folder sizes and library counts.
+- [x] **Step 5:** Remove `../Lumi_v128/assets/h5p` candidates from `crates/h5p-core/src/manifest.rs`.
+- [x] **Step 6:** Create committed synthetic library set under `crates/h5p-core/tests/data/`.
+- [x] **Step 7:** Add synthetic test helper (`WorkspaceManager` + temp `.h5p` builder using `zip`).
+- [x] **Step 8:** Add offline synthetic engine tests (scan counts, layer precedence, version resolution/fallback, dependency ordering, zip-slip `UnsafeArchivePath`, create/apply/save/re-open round-trip).
+- [x] **Step 9:** Update `crates/h5p-core/tests/integration_v128.rs` to locate assets/fixtures via `H5P_STUDIO_ASSETS_DIR` or `env!("CARGO_MANIFEST_DIR")`, mark `#[ignore = "..."]`, and `panic!` on missing paths.
+- [x] **Step 10:** Update Quick Start in `README.md`.
+- [x] **Step 11:** Run all WP-02 "Done when" and section 1.5 verification checks.
 
 ---
 
@@ -92,13 +92,28 @@
   - Root cause: `render.rs` omits `h5peditor-init.js` and `editor_bridge.js` never defined `H5PEditor.getAjaxUrl`, so `h5peditor-editor.js:194` threw `TypeError` before fetching `content-type-cache` / library semantics.
   - Secondary bug found while tracing editor load: `ajax.rs` stripped the outer `{ "libraryStrings": ... }` wrapper from `translations`, whereas `H5PEditor.t()` (`h5peditor-editor.js:627`) reads `ns.language[library].libraryStrings[key]`.
   - Fixed `crates/h5p-core/src/server/editor_bridge.js` (defined `H5PEditor.getAjaxUrl`) and `crates/h5p-core/src/server/ajax.rs` (kept full parsed object with `libraryStrings`), added regression check in `crates/h5p-core/tests/integration_v128.rs`, and rebuilt (`npm --prefix ui run build`, `cargo build --workspace`, `cargo build --release -p h5p-studio-app`, `cargo test -p h5p-core` — all passed).
+- **WP-01 Completed:** User confirmed the rebuilt release app works with `ISC3_SC_M01_Quiz.h5p`. Committed on `wp-01-fix-ui-entry-point` (`eb00d7d`), fast-forward merged locally into `main`, and created branch `wp-02-assets-fixtures-tests`.
+- **WP-02 Steps 1–4 (Completed):** Added executable scripts `scripts/fetch-h5p-core.sh`, `scripts/sync-libraries-v128.sh`, `scripts/sync-libraries-classic.sh` (stopgap for Q1), and `scripts/sync-fixtures.sh`; added `tests/fixtures/` to `.gitignore`. Ran all four scripts:
+  - `assets/h5p/core`: `2.0M` (Core `1.28.0`)
+  - `assets/h5p/editor`: `11M` (Editor `moodle-1.28.2`)
+  - `assets/h5p/libraries`: `49M` (`144` libraries)
+  - `assets/h5p/libraries-v128`: `19M` (`71` libraries)
+  - `tests/fixtures`: `4.3M` (`4` `.h5p` packages)
+- **WP-02 Steps 5–10 (Completed):**
+  - Removed hard-coded `../Lumi_v128/assets/h5p` discovery candidates from `crates/h5p-core/src/manifest.rs`.
+  - Committed synthetic library set under `crates/h5p-core/tests/data/` (`Test.Main 1.0`/`1.1`, `Test.Dep 1.0`/`1.1`, `Test.Editor 1.0`, plus core/editor marker files).
+  - Created `crates/h5p-core/tests/synthetic_engine.rs` with 6 offline engine tests (scan counts, 4-layer precedence, exact & fallback version resolution, dependency order, zip-slip `UnsafeArchivePath`, create/apply/save/re-open round-trip).
+  - Updated `crates/h5p-core/tests/integration_v128.rs` to resolve assets/fixtures relative to `CARGO_MANIFEST_DIR` / `H5P_STUDIO_ASSETS_DIR`, marked `#[ignore = "needs H5P assets and fixtures; run the scripts in scripts/"]`, and replaced early return with `panic!` naming the missing path.
+  - Updated Quick Start in `README.md`.
+- **WP-02 Step 11 (Completed):**
+  - `grep -rn '/Volumes/' crates ui/src scripts` → empty (0 matches).
+  - With `H5P_STUDIO_ASSETS_DIR` unset and `assets/h5p/libraries` moved away: `cargo test -p h5p-core` passed (8 passed, 1 ignored), and `cargo test -p h5p-core -- --ignored` failed honestly naming `assets/h5p/libraries`. Restored `assets/h5p/libraries`.
+  - With assets in place and `H5P_STUDIO_ASSETS_DIR` unset: `npm --prefix ui run build`, `cargo build --workspace`, and `cargo test -p h5p-core -- --include-ignored` (9 passed, 0 failed) all passed with zero warnings.
 
 ---
 
-## Next Up (Needs a Person before WP-02)
+## Next Up
 
-1. Launch `./target/release/h5p-studio-app /Volumes/LUCARIO/Github/h5p-export-cli/test/fixtures-v128/TEST_M01_Guess_1.h5p`
-2. Verify status bar shows `Ready in … ms` and the editor pane renders the Guess the Answer form (validates risk `R1`).
-3. If panes remain empty, inspect WebKit console errors and stop before starting further work packages.
-4. Test Preview, Split, Save As, `Cmd+1`/`2`/`3`, and whether `window.confirm` displays on macOS when dirty before New/Open.
-5. Once confirmed, merge `wp-01-fix-ui-entry-point` and move to **WP-02 (Self-contained assets, fixtures and honest tests)**.
+- **Option A — WP-03 (CI & observability):** Needs answer to **Q6** (may `rustfmt` and `clippy` be installed, and how was Rust installed?).
+- **Option B — WP-04 (Automated protocol smoke tests):** Unblocked now (only needs WP-02).
+- **Option C — WP-10 (Save integrity — D4, D5, D6):** Unblocked now (only needs WP-02).

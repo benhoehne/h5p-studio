@@ -25,12 +25,38 @@ fn library_id_parses_both_formats() {
 }
 
 #[tokio::test]
+#[ignore = "needs H5P assets and fixtures; run the scripts in scripts/"]
 async fn round_trip_real_v128_package_and_http_routes() {
-    let assets_root = PathBuf::from("/Volumes/LUCARIO/Github/Lumi_v128/assets/h5p");
-    let fixture = PathBuf::from("/Volumes/LUCARIO/Github/h5p-export-cli/test/fixtures-v128/TEST_M01_Guess_1.h5p");
-    if !assets_root.is_dir() || !fixture.is_file() {
-        eprintln!("Skipping local fixture test (assets or fixture not present)");
-        return;
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("h5p-core crate should live under crates/h5p-core")
+        .to_path_buf();
+    let assets_root = std::env::var("H5P_STUDIO_ASSETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| repo_root.join("assets/h5p"));
+    let fixture = repo_root.join("tests/fixtures/TEST_M01_Guess_1.h5p");
+
+    let libraries_dir = assets_root.join("libraries");
+    if !libraries_dir.is_dir() {
+        panic!(
+            "Missing H5P libraries directory at {} (run scripts/sync-libraries-classic.sh and scripts/sync-libraries-v128.sh or set H5P_STUDIO_ASSETS_DIR)",
+            libraries_dir.display()
+        );
+    }
+    if !assets_root.join("core/js/h5p.js").is_file()
+        || !assets_root.join("editor/scripts/h5peditor.js").is_file()
+    {
+        panic!(
+            "Missing H5P core/editor assets under {} (run scripts/fetch-h5p-core.sh or set H5P_STUDIO_ASSETS_DIR)",
+            assets_root.display()
+        );
+    }
+    if !fixture.is_file() {
+        panic!(
+            "Missing test fixture at {} (run scripts/sync-fixtures.sh)",
+            fixture.display()
+        );
     }
 
     let t0 = Instant::now();

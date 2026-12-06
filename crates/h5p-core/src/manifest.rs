@@ -41,7 +41,7 @@ pub struct H5pAssetPaths {
 impl H5pAssetPaths {
     /// Auto-discovers H5P assets from:
     /// 1. `H5P_STUDIO_ASSETS_DIR` env var
-    /// 2. Explicit candidate root directories (e.g. bundled Resources, repo `./assets/h5p`, or `../Lumi_v128/assets/h5p`)
+    /// 2. Explicit candidate root directories (e.g. bundled Resources or repo `./assets/h5p`)
     pub fn discover(extra_candidates: &[PathBuf], user_libraries_dir: Option<PathBuf>) -> Result<Self> {
         let mut candidates = Vec::new();
         if let Ok(env_dir) = std::env::var("H5P_STUDIO_ASSETS_DIR") {
@@ -51,9 +51,6 @@ impl H5pAssetPaths {
 
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.join("assets/h5p"));
-            candidates.push(cwd.join("../Lumi_v128/assets/h5p"));
-            candidates.push(cwd.join("../../Lumi_v128/assets/h5p"));
-            candidates.push(cwd.join("../../../Lumi_v128/assets/h5p"));
         }
 
         if let Ok(exe) = std::env::current_exe() {

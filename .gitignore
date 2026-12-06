@@ -16,3 +16,4 @@ assets/h5p/libraries-v128
 *.swp
 .idea
 test_files
+tests/fixtures/

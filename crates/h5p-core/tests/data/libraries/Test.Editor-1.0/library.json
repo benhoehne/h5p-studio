@@ -1,0 +1,9 @@
+{
+  "title": "Test Editor Widget",
+  "machineName": "Test.Editor",
+  "majorVersion": 1,
+  "minorVersion": 0,
+  "patchVersion": 0,
+  "runnable": 0,
+  "preloadedJs": [{ "path": "editor.js" }]
+}

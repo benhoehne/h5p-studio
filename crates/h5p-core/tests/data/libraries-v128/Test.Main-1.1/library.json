@@ -1,0 +1,16 @@
+{
+  "title": "Test Main v128",
+  "machineName": "Test.Main",
+  "majorVersion": 1,
+  "minorVersion": 1,
+  "patchVersion": 0,
+  "runnable": 1,
+  "embedTypes": ["iframe"],
+  "preloadedJs": [{ "path": "main.js" }],
+  "preloadedDependencies": [
+    { "machineName": "Test.Dep", "majorVersion": 1, "minorVersion": 1 }
+  ],
+  "editorDependencies": [
+    { "machineName": "Test.Editor", "majorVersion": 1, "minorVersion": 0 }
+  ]
+}

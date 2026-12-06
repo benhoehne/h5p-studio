@@ -15,13 +15,22 @@ A fast, reliable native desktop editor and player for **H5P Core 1.28** `.h5p` p
 
 ## Quick Start (macOS Apple Silicon)
 
-Ensure Rust (`~/.cargo/bin`) and Node.js are available. By default during local development, H5P Studio auto-discovers `assets/h5p` from `H5P_STUDIO_ASSETS_DIR`, `./assets/h5p`, or `../Lumi_v128/assets/h5p`.
+Ensure Rust (`~/.cargo/bin`) and Node.js are available. Populate the gitignored H5P Core 1.28 assets and libraries inside `./assets/h5p` (or point `H5P_STUDIO_ASSETS_DIR` at an existing asset root):
 
 ```bash
-# Run h5p-core tests (including Core 1.28 library & package tests)
+# 1. Fetch H5P Core 1.28.0 + Editor 1.28.2 from GitHub and sync libraries/fixtures
+./scripts/fetch-h5p-core.sh
+./scripts/sync-libraries-v128.sh
+./scripts/sync-libraries-classic.sh
+./scripts/sync-fixtures.sh
+
+# 2. Run offline engine tests (synthetic library set, no external assets needed)
 cargo test -p h5p-core
 
-# Build UI + run the native macOS ARM app
-cd ui && npm install && npm run build && cd ..
+# 3. Run all tests including real H5P Core 1.28 assets & fixtures
+cargo test -p h5p-core -- --include-ignored
+
+# 4. Build UI + run the native macOS ARM app
+npm --prefix ui ci && npm --prefix ui run build
 cargo run -p h5p-studio-app
 ```
