@@ -31,7 +31,11 @@ pub async fn handle_get_ajax(
     Query(q): Query<AjaxQuery>,
 ) -> Response {
     let Ok(session_arc) = state.workspace.get_session(&session_id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "Session not found"}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Session not found"})),
+        )
+            .into_response();
     };
     let action = q.action.as_deref().unwrap_or("");
     let view = {
@@ -69,7 +73,10 @@ fn handle_content_type_cache(
         .filter(|lib| lib.meta.runnable)
         .map(|lib| {
             let icon = lib.has_file("icon.svg").then(|| {
-                format!("/h5p/libraries/{session_id}/{}/icon.svg", lib.id.folder_name())
+                format!(
+                    "/h5p/libraries/{session_id}/{}/icon.svg",
+                    lib.id.folder_name()
+                )
             });
             json!({
                 "machineName": lib.id.machine_name,
@@ -144,13 +151,19 @@ fn handle_get_library(
             dep.id.major_version, dep.id.minor_version, dep.meta.patch_version
         );
         for style in &dep.meta.preloaded_css {
-            let u = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", style.path);
+            let u = format!(
+                "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+                style.path
+            );
             if !css.contains(&u) {
                 css.push(u);
             }
         }
         for script in &dep.meta.preloaded_js {
-            let u = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", script.path);
+            let u = format!(
+                "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+                script.path
+            );
             if !js.contains(&u) {
                 js.push(u);
             }

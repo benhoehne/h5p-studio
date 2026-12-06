@@ -143,9 +143,15 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
     };
     let store_classic = LibraryStore::scan(&paths_base).unwrap();
     let view = store_classic.merged_view(LibrarySet::Classic, Some(&embedded_map));
-    assert_eq!(LibraryStore::resolve(&view, &shared_id).unwrap().meta.title, "From Classic");
     assert_eq!(
-        LibraryStore::resolve(&view, &embedded_only_id).unwrap().meta.title,
+        LibraryStore::resolve(&view, &shared_id).unwrap().meta.title,
+        "From Classic"
+    );
+    assert_eq!(
+        LibraryStore::resolve(&view, &embedded_only_id)
+            .unwrap()
+            .meta
+            .title,
         "Embedded Only"
     );
 
@@ -153,9 +159,21 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
     write_layer_library(&v128_dir, &shared_id, "From V128");
     let store_v128 = LibraryStore::scan(&paths_base).unwrap();
     let view_v128 = store_v128.merged_view(LibrarySet::V128, Some(&embedded_map));
-    assert_eq!(LibraryStore::resolve(&view_v128, &shared_id).unwrap().meta.title, "From V128");
+    assert_eq!(
+        LibraryStore::resolve(&view_v128, &shared_id)
+            .unwrap()
+            .meta
+            .title,
+        "From V128"
+    );
     let view_classic = store_v128.merged_view(LibrarySet::Classic, Some(&embedded_map));
-    assert_eq!(LibraryStore::resolve(&view_classic, &shared_id).unwrap().meta.title, "From Classic");
+    assert_eq!(
+        LibraryStore::resolve(&view_classic, &shared_id)
+            .unwrap()
+            .meta
+            .title,
+        "From Classic"
+    );
 
     // User overlay beats v128, classic, and embedded
     write_layer_library(&user_dir, &shared_id, "From User");
@@ -165,9 +183,21 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
     };
     let store_all = LibraryStore::scan(&paths_all).unwrap();
     let view_all_v128 = store_all.merged_view(LibrarySet::V128, Some(&embedded_map));
-    assert_eq!(LibraryStore::resolve(&view_all_v128, &shared_id).unwrap().meta.title, "From User");
+    assert_eq!(
+        LibraryStore::resolve(&view_all_v128, &shared_id)
+            .unwrap()
+            .meta
+            .title,
+        "From User"
+    );
     let view_all_classic = store_all.merged_view(LibrarySet::Classic, Some(&embedded_map));
-    assert_eq!(LibraryStore::resolve(&view_all_classic, &shared_id).unwrap().meta.title, "From User");
+    assert_eq!(
+        LibraryStore::resolve(&view_all_classic, &shared_id)
+            .unwrap()
+            .meta
+            .title,
+        "From User"
+    );
 }
 
 #[test]
@@ -177,20 +207,28 @@ fn synthetic_version_resolution_exact_and_minor_fallback() {
     let classic_view = ws.libraries.merged_view(LibrarySet::Classic, None);
 
     assert_eq!(
-        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 0)).unwrap().id,
+        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 0))
+            .unwrap()
+            .id,
         LibraryId::new("Test.Main", 1, 0)
     );
     assert_eq!(
-        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 1)).unwrap().id,
+        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 1))
+            .unwrap()
+            .id,
         LibraryId::new("Test.Main", 1, 1)
     );
     // Missing minor falls back to highest minor of the same major (current behavior, see R3)
     assert_eq!(
-        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 99)).unwrap().id,
+        LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 1, 99))
+            .unwrap()
+            .id,
         LibraryId::new("Test.Main", 1, 1)
     );
     assert_eq!(
-        LibraryStore::resolve(&classic_view, &LibraryId::new("Test.Main", 1, 99)).unwrap().id,
+        LibraryStore::resolve(&classic_view, &LibraryId::new("Test.Main", 1, 99))
+            .unwrap()
+            .id,
         LibraryId::new("Test.Main", 1, 0)
     );
     assert!(LibraryStore::resolve(&v128_view, &LibraryId::new("Test.Main", 2, 0)).is_none());

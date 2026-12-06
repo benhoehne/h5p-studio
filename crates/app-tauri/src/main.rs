@@ -26,11 +26,7 @@ fn main() {
             if let Ok(res_dir) = app.path().resource_dir() {
                 extra_paths.push(res_dir.join("assets/h5p"));
             }
-            let user_libs = app
-                .path()
-                .app_data_dir()
-                .ok()
-                .map(|d| d.join("libraries"));
+            let user_libs = app.path().app_data_dir().ok().map(|d| d.join("libraries"));
 
             let asset_paths = H5pAssetPaths::discover(&extra_paths, user_libs)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;

@@ -71,10 +71,7 @@ pub fn build_router(workspace: Arc<WorkspaceManager>) -> Router {
             "/h5p/content-user-data/{session_id}",
             delete(ajax::reset_user_data),
         )
-        .route(
-            "/h5p/libraries/{first}/{*rest}",
-            get(serve_library_file),
-        )
+        .route("/h5p/libraries/{first}/{*rest}", get(serve_library_file))
         .route(
             "/h5p/content/{session_id}/{*file_path}",
             get(serve_content_file),
@@ -130,8 +127,7 @@ async fn serve_library_file(
                 .workspace
                 .libraries
                 .merged_view(s.library_set, Some(&s.embedded_libraries));
-            LibraryStore::resolve(&view, &lib_id)
-                .and_then(|lib| lib.safe_file_path(file_path).ok())
+            LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(file_path).ok())
         };
         return serve_file_with_ranges(resolved_path, req).await;
     }
@@ -139,9 +135,12 @@ async fn serve_library_file(
     let Some(lib_id) = LibraryId::parse(&first) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let view = state.workspace.libraries.merged_view(LibrarySet::V128, None);
-    let resolved_path = LibraryStore::resolve(&view, &lib_id)
-        .and_then(|lib| lib.safe_file_path(&rest).ok());
+    let view = state
+        .workspace
+        .libraries
+        .merged_view(LibrarySet::V128, None);
+    let resolved_path =
+        LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(&rest).ok());
     serve_file_with_ranges(resolved_path, req).await
 }
 
@@ -201,10 +200,8 @@ async fn serve_file_with_ranges(path: Option<PathBuf>, req: Request) -> Response
     };
     match ServeFile::new(path).oneshot(req).await {
         Ok(mut res) => {
-            res.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("no-cache"),
-            );
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             res.map(Body::new)
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

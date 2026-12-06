@@ -57,7 +57,9 @@ pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<Extra
 
     let h5p_json_path = work_dir.join("h5p.json");
     if !h5p_json_path.is_file() {
-        return Err(H5pError::InvalidPackage("Missing h5p.json in archive".into()));
+        return Err(H5pError::InvalidPackage(
+            "Missing h5p.json in archive".into(),
+        ));
     }
     let h5p_json: H5pJson = serde_json::from_str(&fs::read_to_string(&h5p_json_path)?)?;
 
@@ -98,7 +100,6 @@ pub fn find_libraries_in_params(val: &Value, out: &mut HashSet<LibraryId>) {
         _ => {}
     }
 }
-
 
 /// Atomically writes a complete `.h5p` archive via temp file + `sync_all()` + `rename()`.
 pub fn write_h5p_package_atomic(

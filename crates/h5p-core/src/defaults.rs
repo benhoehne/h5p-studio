@@ -200,4 +200,3 @@ pub fn default_metadata_semantics() -> Value {
         { "name": "contentType", "type": "text", "widget": "none" }
     ])
 }
-

@@ -60,9 +60,16 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
 
     let view_edit = MenuItem::with_id(app, "view_edit", "Editor Only", true, Some("CmdOrCtrl+1"))?;
-    let view_preview = MenuItem::with_id(app, "view_preview", "Preview Only", true, Some("CmdOrCtrl+2"))?;
+    let view_preview = MenuItem::with_id(
+        app,
+        "view_preview",
+        "Preview Only",
+        true,
+        Some("CmdOrCtrl+2"),
+    )?;
     let view_split = MenuItem::with_id(app, "view_split", "Split View", true, Some("CmdOrCtrl+3"))?;
-    let view_menu = Submenu::with_items(app, "View", true, &[&view_edit, &view_preview, &view_split])?;
+    let view_menu =
+        Submenu::with_items(app, "View", true, &[&view_edit, &view_preview, &view_split])?;
 
     let window_menu = Submenu::with_items(
         app,
@@ -74,5 +81,8 @@ pub fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ],
     )?;
 
-    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
+    Menu::with_items(
+        app,
+        &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu],
+    )
 }

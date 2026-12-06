@@ -97,8 +97,15 @@ impl LibraryStore {
             let replace = match best.get(key) {
                 None => true,
                 Some(cur) => {
-                    (lib.id.major_version, lib.id.minor_version, lib.meta.patch_version)
-                        > (cur.id.major_version, cur.id.minor_version, cur.meta.patch_version)
+                    (
+                        lib.id.major_version,
+                        lib.id.minor_version,
+                        lib.meta.patch_version,
+                    ) > (
+                        cur.id.major_version,
+                        cur.id.minor_version,
+                        cur.meta.patch_version,
+                    )
                 }
             };
             if replace {
@@ -106,7 +113,12 @@ impl LibraryStore {
             }
         }
         let mut list: Vec<&InstalledLibrary> = best.into_values().collect();
-        list.sort_by(|a, b| a.meta.title.to_lowercase().cmp(&b.meta.title.to_lowercase()));
+        list.sort_by(|a, b| {
+            a.meta
+                .title
+                .to_lowercase()
+                .cmp(&b.meta.title.to_lowercase())
+        });
         list
     }
 
@@ -147,16 +159,37 @@ fn visit_deps(
         return;
     }
     for dep in &lib.meta.preloaded_dependencies {
-        visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+        visit_deps(
+            view,
+            &dep.id(),
+            include_editor,
+            include_dynamic,
+            visited,
+            ordered,
+        );
     }
     if include_editor {
         for dep in &lib.meta.editor_dependencies {
-            visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+            visit_deps(
+                view,
+                &dep.id(),
+                include_editor,
+                include_dynamic,
+                visited,
+                ordered,
+            );
         }
     }
     if include_dynamic {
         for dep in &lib.meta.dynamic_dependencies {
-            visit_deps(view, &dep.id(), include_editor, include_dynamic, visited, ordered);
+            visit_deps(
+                view,
+                &dep.id(),
+                include_editor,
+                include_dynamic,
+                visited,
+                ordered,
+            );
         }
     }
     ordered.push(lib.clone());

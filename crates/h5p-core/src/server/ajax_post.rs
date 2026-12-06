@@ -19,7 +19,11 @@ pub async fn handle_post_ajax(
     req: Request,
 ) -> Response {
     let Ok(session_arc) = state.workspace.get_session(&session_id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "Session not found"}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Session not found"})),
+        )
+            .into_response();
     };
     let action = q.action.as_deref().unwrap_or("");
     let view = {
@@ -131,7 +135,10 @@ async fn handle_file_upload(
     }
 
     let Some(bytes) = file_bytes else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "No file uploaded"})))
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "No file uploaded"})),
+        )
             .into_response();
     };
 
@@ -142,7 +149,9 @@ async fn handle_file_upload(
         .unwrap_or_else(|| "bin".into());
 
     let mime = if content_type == "application/octet-stream" {
-        mime_guess::from_ext(&ext).first_or_octet_stream().to_string()
+        mime_guess::from_ext(&ext)
+            .first_or_octet_stream()
+            .to_string()
     } else {
         content_type
     };
@@ -165,7 +174,10 @@ async fn handle_file_upload(
         let _ = fs::create_dir_all(parent);
     }
     if let Err(e) = fs::write(&dst, &bytes) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()})))
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
             .into_response();
     }
 
@@ -181,7 +193,12 @@ async fn handle_file_upload(
 
 pub async fn get_user_data(
     State(state): State<AppState>,
-    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(String, String, String, String)>,
+    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(
+        String,
+        String,
+        String,
+        String,
+    )>,
 ) -> Response {
     let Ok(arc) = state.workspace.get_session(&session_id) else {
         return (StatusCode::NOT_FOUND, Json(json!({"success": false}))).into_response();
@@ -193,7 +210,12 @@ pub async fn get_user_data(
 
 pub async fn set_user_data(
     State(state): State<AppState>,
-    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(String, String, String, String)>,
+    AxumPath((session_id, content_id, data_type, sub_id)): AxumPath<(
+        String,
+        String,
+        String,
+        String,
+    )>,
     body: Bytes,
 ) -> Response {
     let Ok(arc) = state.workspace.get_session(&session_id) else {
@@ -245,10 +267,13 @@ fn parse_form_pairs(raw: &str) -> Vec<(String, String)> {
         .filter(|s| !s.is_empty())
         .filter_map(|pair| {
             let (k, v) = pair.split_once('=')?;
-            let dk = percent_decode_str(&k.replace('+', " ")).decode_utf8_lossy().into_owned();
-            let dv = percent_decode_str(&v.replace('+', " ")).decode_utf8_lossy().into_owned();
+            let dk = percent_decode_str(&k.replace('+', " "))
+                .decode_utf8_lossy()
+                .into_owned();
+            let dv = percent_decode_str(&v.replace('+', " "))
+                .decode_utf8_lossy()
+                .into_owned();
             Some((dk, dv))
         })
         .collect()
 }
-

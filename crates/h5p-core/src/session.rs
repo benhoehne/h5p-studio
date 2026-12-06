@@ -1,9 +1,7 @@
 use crate::error::{H5pError, Result};
 use crate::libraries::{InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
-use crate::package::{
-    extract_h5p_package, resolve_package_libraries, write_h5p_package_atomic,
-};
+use crate::package::{extract_h5p_package, resolve_package_libraries, write_h5p_package_atomic};
 use crate::types::{H5pJson, LibraryId, LibrarySet};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -182,7 +180,11 @@ impl WorkspaceManager {
 }
 
 impl WorkspaceManager {
-    pub fn apply_editor_state(&self, session_id: &str, payload: SavePayload) -> Result<DocumentSummary> {
+    pub fn apply_editor_state(
+        &self,
+        session_id: &str,
+        payload: SavePayload,
+    ) -> Result<DocumentSummary> {
         let arc = self.get_session(session_id)?;
         let mut s = arc.write();
         let main_id = LibraryId::parse(&payload.main_library)
@@ -229,11 +231,9 @@ impl WorkspaceManager {
 
         let target_path = match target_override {
             Some(p) => p,
-            None => arc
-                .read()
-                .source_path
-                .clone()
-                .ok_or_else(|| H5pError::SaveFailed("No target path specified; use Save As".into()))?,
+            None => arc.read().source_path.clone().ok_or_else(|| {
+                H5pError::SaveFailed("No target path specified; use Save As".into())
+            })?,
         };
 
         self.apply_editor_state(session_id, payload)?;
@@ -309,20 +309,44 @@ fn promote_tmp_files(val: &mut Value, tmp_dir: &Path, content_dir: &Path) -> Res
 
 fn merge_metadata_into_h5p_json(h5p: &mut H5pJson, meta: &Value) {
     let Some(obj) = meta.as_object() else { return };
-    if let Some(s) = obj.get("title").and_then(|v| v.as_str()) { h5p.title = s.to_string(); }
+    if let Some(s) = obj.get("title").and_then(|v| v.as_str()) {
+        h5p.title = s.to_string();
+    }
     if let Some(s) = obj.get("defaultLanguage").and_then(|v| v.as_str()) {
         h5p.default_language = Some(s.to_string());
         h5p.language = s.to_string();
     }
-    if let Some(s) = obj.get("license").and_then(|v| v.as_str()) { h5p.license = Some(s.to_string()); }
-    if let Some(s) = obj.get("licenseVersion").and_then(|v| v.as_str()) { h5p.license_version = Some(s.to_string()); }
-    if let Some(s) = obj.get("licenseExtras").and_then(|v| v.as_str()) { h5p.license_extras = Some(s.to_string()); }
-    if let Some(s) = obj.get("source").and_then(|v| v.as_str()) { h5p.source = Some(s.to_string()); }
-    if let Some(s) = obj.get("a11yTitle").and_then(|v| v.as_str()) { h5p.a11y_title = Some(s.to_string()); }
-    if let Some(s) = obj.get("authorComments").and_then(|v| v.as_str()) { h5p.author_comments = Some(s.to_string()); }
-    if let Some(s) = obj.get("extraTitle").and_then(|v| v.as_str()) { h5p.extra_title = Some(s.to_string()); }
-    if let Some(v) = obj.get("authors") { h5p.authors = Some(v.clone()); }
-    if let Some(v) = obj.get("changes") { h5p.changes = Some(v.clone()); }
-    if let Some(v) = obj.get("yearFrom") { h5p.year_from = Some(v.clone()); }
-    if let Some(v) = obj.get("yearTo") { h5p.year_to = Some(v.clone()); }
+    if let Some(s) = obj.get("license").and_then(|v| v.as_str()) {
+        h5p.license = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("licenseVersion").and_then(|v| v.as_str()) {
+        h5p.license_version = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("licenseExtras").and_then(|v| v.as_str()) {
+        h5p.license_extras = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("source").and_then(|v| v.as_str()) {
+        h5p.source = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("a11yTitle").and_then(|v| v.as_str()) {
+        h5p.a11y_title = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("authorComments").and_then(|v| v.as_str()) {
+        h5p.author_comments = Some(s.to_string());
+    }
+    if let Some(s) = obj.get("extraTitle").and_then(|v| v.as_str()) {
+        h5p.extra_title = Some(s.to_string());
+    }
+    if let Some(v) = obj.get("authors") {
+        h5p.authors = Some(v.clone());
+    }
+    if let Some(v) = obj.get("changes") {
+        h5p.changes = Some(v.clone());
+    }
+    if let Some(v) = obj.get("yearFrom") {
+        h5p.year_from = Some(v.clone());
+    }
+    if let Some(v) = obj.get("yearTo") {
+        h5p.year_to = Some(v.clone());
+    }
 }

@@ -11,7 +11,10 @@ fn manifest_loads_core_128() {
     assert_eq!(m.core_api_major, 1);
     assert_eq!(m.core_api_minor, 28);
     assert!(m.core_styles.iter().any(|s| s == "styles/h5p-theme.css"));
-    assert!(m.player_core_scripts.iter().any(|s| s == "js/h5p-tooltip.js"));
+    assert!(m
+        .player_core_scripts
+        .iter()
+        .any(|s| s == "js/h5p-tooltip.js"));
     assert!(m.editor_styles.iter().any(|s| s == "libs/cropper.css"));
 }
 
@@ -74,14 +77,18 @@ async fn round_trip_real_v128_package_and_http_routes() {
     assert!(ws.libraries.has_v128_overlay());
 
     // Open real Core 1.28 .h5p package
-    let summary = ws.open_h5p(&fixture, LibrarySet::V128).expect("open fixture");
+    let summary = ws
+        .open_h5p(&fixture, LibrarySet::V128)
+        .expect("open fixture");
     assert_eq!(
         summary.main_library.as_deref(),
         Some("H5P.GuessTheAnswer 1.5")
     );
 
     // Start embedded axum server & verify player + editor + AJAX endpoints over HTTP
-    let server = h5p_core::start_server(ws.clone()).await.expect("server start");
+    let server = h5p_core::start_server(ws.clone())
+        .await
+        .expect("server start");
 
     async fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -148,7 +155,9 @@ async fn round_trip_real_v128_package_and_http_routes() {
     assert!(saved_path.is_file());
 
     // Re-open the saved .h5p to guarantee valid ZIP & dependencies
-    let reopened = ws.open_h5p(&saved_path, LibrarySet::V128).expect("reopen saved");
+    let reopened = ws
+        .open_h5p(&saved_path, LibrarySet::V128)
+        .expect("reopen saved");
     assert_eq!(reopened.main_library, summary.main_library);
     assert_eq!(reopened.title, summary.title);
 }

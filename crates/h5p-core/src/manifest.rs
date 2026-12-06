@@ -42,7 +42,10 @@ impl H5pAssetPaths {
     /// Auto-discovers H5P assets from:
     /// 1. `H5P_STUDIO_ASSETS_DIR` env var
     /// 2. Explicit candidate root directories (e.g. bundled Resources or repo `./assets/h5p`)
-    pub fn discover(extra_candidates: &[PathBuf], user_libraries_dir: Option<PathBuf>) -> Result<Self> {
+    pub fn discover(
+        extra_candidates: &[PathBuf],
+        user_libraries_dir: Option<PathBuf>,
+    ) -> Result<Self> {
         let mut candidates = Vec::new();
         if let Ok(env_dir) = std::env::var("H5P_STUDIO_ASSETS_DIR") {
             candidates.push(PathBuf::from(env_dir));
@@ -77,8 +80,7 @@ impl H5pAssetPaths {
                     classic_libraries_dir: classic_libraries_dir
                         .canonicalize()
                         .unwrap_or(classic_libraries_dir),
-                    v128_libraries_dir: v128_libraries_dir
-                        .map(|p| p.canonicalize().unwrap_or(p)),
+                    v128_libraries_dir: v128_libraries_dir.map(|p| p.canonicalize().unwrap_or(p)),
                     user_libraries_dir,
                 });
             }

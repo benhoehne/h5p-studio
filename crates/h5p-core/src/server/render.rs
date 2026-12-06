@@ -82,14 +82,24 @@ pub async fn render_player(
     let mut content_scripts = Vec::new();
     for lib in &ordered_libs {
         let dir = lib.id.folder_name();
-        let lv = format!("{}.{}.{}", lib.id.major_version, lib.id.minor_version, lib.meta.patch_version);
+        let lv = format!(
+            "{}.{}.{}",
+            lib.id.major_version, lib.id.minor_version, lib.meta.patch_version
+        );
         for css in &lib.meta.preloaded_css {
-            let url = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", css.path);
-            if !content_styles.contains(&url) { content_styles.push(url); }
+            let url = format!(
+                "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+                css.path
+            );
+            if !content_styles.contains(&url) {
+                content_styles.push(url);
+            }
         }
         for js in &lib.meta.preloaded_js {
             let url = format!("/h5p/libraries/{session_id}/{dir}/{}?version={lv}", js.path);
-            if !content_scripts.contains(&url) { content_scripts.push(url); }
+            if !content_scripts.contains(&url) {
+                content_scripts.push(url);
+            }
         }
     }
 
@@ -129,9 +139,18 @@ pub async fn render_player(
 
     let all_styles: Vec<String> = core_styles.into_iter().chain(content_styles).collect();
     let all_scripts: Vec<String> = core_scripts.into_iter().chain(content_scripts).collect();
-    let style_tags = all_styles.iter().map(|u| format!(r#"<link rel="stylesheet" href="{u}">"#)).collect::<Vec<_>>().join("\n");
-    let script_tags = all_scripts.iter().map(|u| format!(r#"<script src="{u}"></script>"#)).collect::<Vec<_>>().join("\n");
-    let integration_json = escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
+    let style_tags = all_styles
+        .iter()
+        .map(|u| format!(r#"<link rel="stylesheet" href="{u}">"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script_tags = all_scripts
+        .iter()
+        .map(|u| format!(r#"<script src="{u}"></script>"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let integration_json =
+        escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
 
     Html(format!(
         "<!doctype html><html class=\"h5p-iframe\" lang=\"en\"><head><meta charset=\"utf-8\">\
