@@ -64,7 +64,11 @@ pub async fn render_player(
     let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
     root_vec.push(main_id.clone());
 
-    let ordered_libs = LibraryStore::collect_dependencies(&view, &root_vec, false, false);
+    let (ordered_libs, missing_libs) =
+        LibraryStore::collect_dependencies(&view, &root_vec, false, false);
+    for id in &missing_libs {
+        tracing::warn!(session_id = %session_id, library = %id, "Missing library while rendering player");
+    }
     let main_lib_meta = LibraryStore::resolve(&view, &main_id);
     let resolved_main_id = main_lib_meta
         .map(|l| l.id.clone())

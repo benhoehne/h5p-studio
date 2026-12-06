@@ -139,7 +139,11 @@ fn handle_get_library(
         .as_deref()
         .and_then(|dl| lib.read_language_raw(dl));
 
-    let deps = LibraryStore::collect_dependencies(view, &[lib.id.clone()], true, false);
+    let (deps, missing_deps) =
+        LibraryStore::collect_dependencies(view, &[lib.id.clone()], true, false);
+    for id in &missing_deps {
+        tracing::warn!(session_id = %session_id, library = %id, "Missing dependency while serving library metadata");
+    }
     let mut css = Vec::new();
     let mut js = Vec::new();
     let mut translations = Map::new();

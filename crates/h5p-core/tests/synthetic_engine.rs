@@ -243,11 +243,15 @@ fn synthetic_dependencies_ordered_before_dependents() {
     let dep_11 = LibraryId::new("Test.Dep", 1, 1);
     let editor_10 = LibraryId::new("Test.Editor", 1, 0);
 
-    let player_deps = LibraryStore::collect_dependencies(&view, &[main_11.clone()], false, false);
+    let (player_deps, player_missing) =
+        LibraryStore::collect_dependencies(&view, &[main_11.clone()], false, false);
+    assert!(player_missing.is_empty());
     let player_ids: Vec<LibraryId> = player_deps.iter().map(|l| l.id.clone()).collect();
     assert_eq!(player_ids, vec![dep_11.clone(), main_11.clone()]);
 
-    let editor_deps = LibraryStore::collect_dependencies(&view, &[main_11.clone()], true, false);
+    let (editor_deps, editor_missing) =
+        LibraryStore::collect_dependencies(&view, &[main_11.clone()], true, false);
+    assert!(editor_missing.is_empty());
     let editor_ids: Vec<LibraryId> = editor_deps.iter().map(|l| l.id.clone()).collect();
     let pos_dep = editor_ids.iter().position(|id| id == &dep_11).unwrap();
     let pos_editor = editor_ids.iter().position(|id| id == &editor_10).unwrap();

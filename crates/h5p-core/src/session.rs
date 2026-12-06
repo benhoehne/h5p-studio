@@ -196,7 +196,10 @@ impl WorkspaceManager {
         let view = self
             .libraries
             .merged_view(s.library_set, Some(&s.embedded_libraries));
-        let (preloaded_deps, _) = resolve_package_libraries(&main_id, &params, &view);
+        let (preloaded_deps, _, missing) = resolve_package_libraries(&main_id, &params, &view);
+        for id in &missing {
+            tracing::warn!(library = %id, "Missing library while applying editor state");
+        }
 
         merge_metadata_into_h5p_json(&mut s.h5p_json, &payload.metadata);
         s.h5p_json.main_library = main_id.machine_name.clone();
@@ -236,18 +239,26 @@ impl WorkspaceManager {
             })?,
         };
 
+        let main_id = LibraryId::parse(&payload.main_library)
+            .ok_or_else(|| H5pError::InvalidLibraryName(payload.main_library.clone()))?;
+
         self.apply_editor_state(session_id, payload)?;
 
         let (h5p_json, content_dir, library_view, all_required_libs) = {
             let s = arc.read();
-            let main_id = s
-                .h5p_json
-                .main_library_id()
-                .ok_or_else(|| H5pError::SaveFailed("No main library selected".into()))?;
             let view = self
                 .libraries
                 .merged_view(s.library_set, Some(&s.embedded_libraries));
-            let (_, all_libs) = resolve_package_libraries(&main_id, &s.content_json, &view);
+            let (_, all_libs, missing) =
+                resolve_package_libraries(&main_id, &s.content_json, &view);
+            if !missing.is_empty() {
+                let names = missing
+                    .iter()
+                    .map(|id| id.folder_name())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(H5pError::LibraryNotFound(names));
+            }
             (s.h5p_json.clone(), s.content_dir(), view, all_libs)
         };
 
@@ -280,17 +291,24 @@ fn promote_tmp_files(val: &mut Value, tmp_dir: &Path, content_dir: &Path) -> Res
             if let Some(Value::String(p)) = map.get_mut("path") {
                 if let Some(clean_rel) = p.strip_suffix("#tmp") {
                     let clean_rel = clean_rel.trim_start_matches('/');
-                    if !clean_rel.contains("..") {
-                        let src = tmp_dir.join(clean_rel);
-                        let dst = content_dir.join(clean_rel);
-                        if src.is_file() {
-                            if let Some(parent) = dst.parent() {
-                                fs::create_dir_all(parent)?;
-                            }
-                            fs::copy(&src, &dst)?;
-                        }
-                        *p = clean_rel.to_string();
+                    if clean_rel.contains("..") {
+                        return Err(H5pError::SaveFailed(format!(
+                            "Uploaded file path is unsafe: {clean_rel}"
+                        )));
                     }
+                    let src = tmp_dir.join(clean_rel);
+                    let dst = content_dir.join(clean_rel);
+                    if src.is_file() {
+                        if let Some(parent) = dst.parent() {
+                            fs::create_dir_all(parent)?;
+                        }
+                        fs::copy(&src, &dst)?;
+                    } else if !dst.is_file() {
+                        return Err(H5pError::SaveFailed(format!(
+                            "Uploaded file is missing: {clean_rel}"
+                        )));
+                    }
+                    *p = clean_rel.to_string();
                 }
             }
             for v in map.values_mut() {

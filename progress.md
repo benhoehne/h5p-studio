@@ -1,9 +1,9 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 0.5 — Real-content verification (hotfix: Open dialog)
-- **Active Work Package:** Open-dialog fix (before `WP-10`)
-- **Branch:** `fix-open-dialog` (from `main` after merging `WP-04`)
-- **Current Point in Implementation:** Applied Open-dialog fix (`crates/app-tauri/src/commands.rs`, `ui/src/main.ts`), rebuilt `./target/release/h5p-studio-app`, and passed all automated checks. Awaiting manual test of File → Open / Open… button from terminal before merging and starting `WP-10 (Save integrity)`.
+- **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
+- **Active Work Package:** `WP-10` — Save integrity (`D4`, `D5`, `D6`) — **COMPLETED** (on `wp-10-save-integrity`)
+- **Branch:** `wp-10-save-integrity` (from `main` at `73c3d4d`)
+- **Current Point in Implementation:** `WP-10` complete and verified (all 7 save-integrity tests + 8 synthetic tests + 3 integration_v128 tests pass; all 4 real fixtures × 2 library sets save cleanly with zero missing libraries). Next unblocked work packages: **WP-11 (Unused media pruning on save)** and **WP-12 (Server lockdown — D9)**.
 
 ---
 
@@ -17,9 +17,9 @@
   - [x] **WP-04** Automated protocol smoke tests — *completed (findings documented)*
   - [ ] **WP-05** Manual WKWebView checklist *(person)*
 - [ ] **Phase 1 — Core Engine Hardening (`crates/h5p-core`)**
-  - [ ] **WP-10** Save integrity (`D4`, `D5`, `D6`) ← **NEXT UNBLOCKED**
-  - [ ] **WP-11** Unused media pruning on save
-  - [ ] **WP-12** Server lockdown (`D9`)
+  - [x] **WP-10** Save integrity (`D4`, `D5`, `D6`) — *completed & verified*
+  - [ ] **WP-11** Unused media pruning on save ← **NEXT UNBLOCKED**
+  - [ ] **WP-12** Server lockdown (`D9`) *(also unblocked)*
   - [ ] **WP-13** Non-blocking I/O (`D10`)
   - [ ] **WP-14** Learner state resume (`D11`)
   - [ ] **WP-15** Localization and manifest cleanup (`D12`, `D13`)
@@ -105,6 +105,22 @@
 
 ---
 
+## Current Work Package: WP-10 — Save integrity (`D4`, `D5`, `D6`)
+
+**Goal:** A save writes every file and library the content references, or fails with a clear error naming what is missing/unreadable while leaving any previous file on disk byte-identical.
+
+### Checklist
+
+- [x] **Step 1:** `add_dir_to_zip` (`package.rs`): propagate `WalkDir` errors as `H5pError::SaveFailed` containing the path; comment dotfile skip rule; track written entry count.
+- [x] **Step 2:** `promote_tmp_files` (`session.rs`): fail with `H5pError::SaveFailed("Uploaded file is missing: <path>")` if `#tmp` exists neither in `tmp/` nor `content/`; fail on `..` paths too.
+- [x] **Step 3:** `find_libraries_in_params` (`package.rs`): only treat an object as a library reference when it has both string `library` and a `params` key.
+- [x] **Step 4:** `LibraryStore::collect_dependencies` (`libraries.rs`): return `(Vec<InstalledLibrary>, Vec<LibraryId>)`; `save_session` fails with `H5pError::LibraryNotFound` listing all missing ids; `render_player`, `handle_get_library`, and `apply_editor_state` log each missing id with `tracing::warn!`.
+- [x] **Step 5:** `write_h5p_package_atomic` (`package.rs`): before `rename`, re-open temp archive with `ZipArchive`, verify `h5p.json`, `content/content.json`, and entry count == written count; remove temp file on mismatch.
+- [x] **Step 6:** `write_h5p_package_atomic` (`package.rs`): sync parent directory after successful `rename` (`#[cfg(unix)]`); remove temp file if `rename` fails.
+- [x] **Step 7:** Add synthetic save-integrity tests (missing `#tmp` upload + target untouched, missing library + target untouched, `library` without `params` allowed, target is existing directory + no `.tmp` left behind, Unix `000` unreadable file fails save) and verify against all real fixtures.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -167,11 +183,19 @@
   - Updated `crates/app-tauri/src/commands.rs`: replaced `blocking_pick_file()` / `blocking_save_file()` with non-blocking `pick_file` / `save_file` + `tokio::sync::oneshot`, added `.set_parent(&window)`, switched to `FilePath::into_path()`, moved `open_h5p` into `spawn_blocking`, and added `tracing::info!` / `tracing::warn!` logging.
   - Updated `ui/src/main.ts`: added `try/catch` and status bar messages (`Opening…`, `Open canceled`, `Open failed: …`) to `doOpenDialog`, `doOpenPath`, and `doNew`.
   - Rebuilt UI (`21.67 kB` JS, `2.61 kB` CSS) and release binary (`target/release/h5p-studio-app`); `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, and `cargo test -p h5p-core` all passed with zero warnings.
+  - Owner confirmed Open dialog works; merged `fix-open-dialog` into `main` and pushed (`73c3d4d`).
+- **WP-10 Steps 1–7 (Completed):**
+  - `crates/h5p-core/src/libraries.rs`: `LibraryStore::collect_dependencies` now returns `(Vec<InstalledLibrary>, Vec<LibraryId>)` with sorted, deduplicated unresolved ids.
+  - `crates/h5p-core/src/package.rs`: `add_dir_to_zip` propagates `WalkDir` and `File::open` errors as `H5pError::SaveFailed` naming the path and returns written entry count; `find_libraries_in_params` requires both string `"library"` and `"params"` keys; `write_h5p_package_atomic` verifies the temp ZIP (`h5p.json`, `content/content.json`, entry count) before `rename`, cleans up `.tmp` on `rename` error, and syncs parent directory under `#[cfg(unix)]`.
+  - `crates/h5p-core/src/session.rs`: `promote_tmp_files` fails on missing `#tmp` (neither in `tmp/` nor `content/`) and on `..` paths; `save_session` fails with `H5pError::LibraryNotFound` listing all missing libraries; `apply_editor_state` logs missing libraries via `tracing::warn!`.
+  - `crates/h5p-core/src/server/{render.rs,ajax.rs}`: log missing libraries/dependencies via `tracing::warn!`.
+  - `crates/h5p-core/tests/save_integrity.rs`: added 7 offline tests covering missing `#tmp` upload, already-promoted `#tmp` file, unsafe `..#tmp` path, missing library reference, `"library"` without `"params"`, save over existing directory (no `.tmp` left), and Unix `0o000` unreadable file.
+  - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (17 passed, 10 ignored), `integration_v128 --include-ignored` (3 passed), and all 4 real fixtures × 2 library sets saved cleanly in `smoke_real_packages`.
 
 ---
 
 ## Next Up
 
-1. **WP-10 (Save integrity — D4, D5, D6):** Next unblocked Rust engine hardening work package.
-2. **WP-05 (Manual WKWebView checklist — Person):** Run manual checks across fixtures with terminal log visible (and optionally run the WP-03 broken-asset log check).
-3. **Open-dialog defect:** Fix `open_document_dialog` / `doOpenDialog` error handling (observed during WP-01 carryover check).
+1. **WP-11 (Unused media pruning on save):** Leave out unreferenced files under `content/` from the saved archive without deleting them from the work directory.
+2. **WP-12 (Server lockdown — D9):** Per-launch URL path prefix secret, origin restriction, `Host` check.
+3. **WP-05 (Manual WKWebView checklist — Person):** End-to-end manual checklist across fixtures.

@@ -79,13 +79,17 @@ pub fn extract_h5p_package(archive_path: &Path, work_dir: &Path) -> Result<Extra
     })
 }
 
-/// Recursively finds `"library": "H5P.Foo 1.2"` references inside `content.json`.
+/// Recursively finds sub-content library references inside `content.json`.
+/// Only objects containing both a string `"library"` and a `"params"` key are treated as
+/// H5P sub-content references, avoiding false positives on unrelated text fields named `"library"`.
 pub fn find_libraries_in_params(val: &Value, out: &mut HashSet<LibraryId>) {
     match val {
         Value::Object(map) => {
-            if let Some(Value::String(s)) = map.get("library") {
-                if let Some(id) = LibraryId::parse(s) {
-                    out.insert(id);
+            if map.contains_key("params") {
+                if let Some(Value::String(s)) = map.get("library") {
+                    if let Some(id) = LibraryId::parse(s) {
+                        out.insert(id);
+                    }
                 }
             }
             for v in map.values() {
@@ -101,7 +105,7 @@ pub fn find_libraries_in_params(val: &Value, out: &mut HashSet<LibraryId>) {
     }
 }
 
-/// Atomically writes a complete `.h5p` archive via temp file + `sync_all()` + `rename()`.
+/// Atomically writes a complete `.h5p` archive via temp file + `sync_all()` + ZIP verification + `rename()`.
 pub fn write_h5p_package_atomic(
     target_path: &Path,
     h5p_json: &H5pJson,
@@ -124,12 +128,14 @@ pub fn write_h5p_package_atomic(
         let tmp_file = File::create(&tmp_path)?;
         let mut zip = ZipWriter::new(tmp_file);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut entries_written: usize = 0;
 
         zip.start_file("h5p.json", opts)?;
         zip.write_all(&serde_json::to_vec_pretty(h5p_json)?)?;
+        entries_written += 1;
 
         if content_dir.is_dir() {
-            add_dir_to_zip(&mut zip, content_dir, "content", opts)?;
+            entries_written += add_dir_to_zip(&mut zip, content_dir, "content", opts)?;
         }
 
         let mut written_dirs = HashSet::new();
@@ -140,18 +146,46 @@ pub fn write_h5p_package_atomic(
                     .get(&lib.id)
                     .map(|l| l.dir.as_path())
                     .unwrap_or(lib.dir.as_path());
-                add_dir_to_zip(&mut zip, resolved_dir, &folder, opts)?;
+                entries_written += add_dir_to_zip(&mut zip, resolved_dir, &folder, opts)?;
             }
         }
 
         let file = zip.finish()?;
         file.sync_all()?;
+        drop(file);
+
+        // Verify the written archive before replacing target_path.
+        let verify_file = File::open(&tmp_path)?;
+        let mut archive = ZipArchive::new(verify_file)?;
+        if archive.by_name("h5p.json").is_err() {
+            return Err(H5pError::SaveFailed(
+                "Saved archive verification failed: missing h5p.json".into(),
+            ));
+        }
+        if archive.by_name("content/content.json").is_err() {
+            return Err(H5pError::SaveFailed(
+                "Saved archive verification failed: missing content/content.json".into(),
+            ));
+        }
+        if archive.len() != entries_written {
+            return Err(H5pError::SaveFailed(format!(
+                "Saved archive verification failed: expected {entries_written} entries, found {}",
+                archive.len()
+            )));
+        }
         Ok(())
     })();
 
     match write_result {
         Ok(()) => {
-            fs::rename(&tmp_path, target_path)?;
+            if let Err(err) = fs::rename(&tmp_path, target_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(H5pError::Io(err));
+            }
+            #[cfg(unix)]
+            {
+                File::open(parent)?.sync_all()?;
+            }
             Ok(())
         }
         Err(err) => {
@@ -166,8 +200,13 @@ fn add_dir_to_zip(
     src_dir: &Path,
     zip_prefix: &str,
     opts: SimpleFileOptions,
-) -> Result<()> {
-    for entry in WalkDir::new(src_dir).into_iter().filter_map(|e| e.ok()) {
+) -> Result<usize> {
+    let mut count: usize = 0;
+    for entry_res in WalkDir::new(src_dir) {
+        let entry = entry_res.map_err(|e| {
+            let err_path = e.path().unwrap_or(src_dir);
+            H5pError::SaveFailed(format!("Failed to read {}: {e}", err_path.display()))
+        })?;
         let path = entry.path();
         if path == src_dir {
             continue;
@@ -176,36 +215,45 @@ fn add_dir_to_zip(
             .strip_prefix(src_dir)
             .map_err(|e| H5pError::SaveFailed(e.to_string()))?;
         let name = rel.to_string_lossy().replace('\\', "/");
+        // Intentionally skip dotfiles and hidden directories (e.g. .DS_Store, .git).
         if name.starts_with('.') || name.contains("/.") {
             continue;
         }
         let zip_path = format!("{zip_prefix}/{name}");
         if entry.file_type().is_dir() {
             zip.add_directory(zip_path, opts)?;
+            count += 1;
         } else if entry.file_type().is_file() {
+            let mut f = File::open(path).map_err(|e| {
+                H5pError::SaveFailed(format!("Failed to open {}: {e}", path.display()))
+            })?;
             zip.start_file(zip_path, opts)?;
-            let mut f = File::open(path)?;
             io::copy(&mut f, zip)?;
+            count += 1;
         }
     }
-    Ok(())
+    Ok(count)
 }
 
 pub fn resolve_package_libraries(
     main_lib: &LibraryId,
     params: &Value,
     view: &HashMap<LibraryId, InstalledLibrary>,
-) -> (Vec<LibraryDependency>, Vec<InstalledLibrary>) {
+) -> (
+    Vec<LibraryDependency>,
+    Vec<InstalledLibrary>,
+    Vec<LibraryId>,
+) {
     let mut param_libs = HashSet::new();
     find_libraries_in_params(params, &mut param_libs);
     let mut roots: Vec<LibraryId> = param_libs.into_iter().collect();
     roots.push(main_lib.clone());
 
-    let preloaded = LibraryStore::collect_dependencies(view, &roots, false, false);
+    let (preloaded, _) = LibraryStore::collect_dependencies(view, &roots, false, false);
     let preloaded_deps = preloaded
         .iter()
         .map(|l| LibraryDependency::from_id(&l.id))
         .collect();
-    let all_for_zip = LibraryStore::collect_dependencies(view, &roots, true, true);
-    (preloaded_deps, all_for_zip)
+    let (all_for_zip, missing) = LibraryStore::collect_dependencies(view, &roots, true, true);
+    (preloaded_deps, all_for_zip, missing)
 }

@@ -127,8 +127,9 @@ impl LibraryStore {
         roots: &[LibraryId],
         include_editor: bool,
         include_dynamic: bool,
-    ) -> Vec<InstalledLibrary> {
+    ) -> (Vec<InstalledLibrary>, Vec<LibraryId>) {
         let mut visited = HashSet::new();
+        let mut missing_set = HashSet::new();
         let mut ordered = Vec::new();
         for root in roots {
             visit_deps(
@@ -137,10 +138,13 @@ impl LibraryStore {
                 include_editor,
                 include_dynamic,
                 &mut visited,
+                &mut missing_set,
                 &mut ordered,
             );
         }
-        ordered
+        let mut missing: Vec<LibraryId> = missing_set.into_iter().collect();
+        missing.sort();
+        (ordered, missing)
     }
 }
 
@@ -150,9 +154,11 @@ fn visit_deps(
     include_editor: bool,
     include_dynamic: bool,
     visited: &mut HashSet<LibraryId>,
+    missing: &mut HashSet<LibraryId>,
     ordered: &mut Vec<InstalledLibrary>,
 ) {
     let Some(lib) = LibraryStore::resolve(view, id) else {
+        missing.insert(id.clone());
         return;
     };
     if !visited.insert(lib.id.clone()) {
@@ -165,6 +171,7 @@ fn visit_deps(
             include_editor,
             include_dynamic,
             visited,
+            missing,
             ordered,
         );
     }
@@ -176,6 +183,7 @@ fn visit_deps(
                 include_editor,
                 include_dynamic,
                 visited,
+                missing,
                 ordered,
             );
         }
@@ -188,6 +196,7 @@ fn visit_deps(
                 include_editor,
                 include_dynamic,
                 visited,
+                missing,
                 ordered,
             );
         }
