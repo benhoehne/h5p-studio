@@ -83,7 +83,7 @@
 - [x] **Step 1:** Resolve Q6 (`rustup 1.29.3`, `rustfmt 1.8.0-stable`, `clippy 0.1.87` verified on `rustc 1.87.0`; GitHub Actions enabled).
 - [x] **Step 2:** Standalone formatting-only commit (`cargo fmt --all` → `d974817`).
 - [x] **Step 3:** Run `cargo clippy --workspace --all-targets -- -D warnings` and apply mechanical fixes (`libraries.rs`, `app-tauri/src/main.rs`).
-- [x] **Step 4:** Add `.github/workflows/ci.yml` targeting Apple Silicon macOS runner (`macos-14`).
+- [x] **Step 4:** Add `.github/workflows/ci.yml` targeting Apple Silicon macOS runner (`macos-latest`, updated from retired `macos-14`).
 - [x] **Step 5:** Enable `tower-http` `trace` feature and add `TraceLayer::new_for_http()` (`debug`) + `warn` logging with method/path for status >= 400.
 - [x] **Step 6:** Add `POST /h5p/client-log/{session_id}` (8 KB limit, `tracing::warn!`, `204`) and inline JS error reporters for player, editor host, and editor inner iframe (`editor_bridge.js`).
 - [x] **Step 7:** Add automated tests (204 on valid log, >8 KB rejection, reporter script present in player & editor pages) and run full verification suite.
@@ -133,7 +133,7 @@
   - Q6 resolved (`rustc 1.87.0`, `rustup 1.29.3`, `rustfmt 1.8.0-stable`, `clippy 0.1.87` verified); GitHub Actions enabled.
   - Created branch `wp-03-ci-and-observability` and committed standalone formatting-only diff (`cargo fmt --all` → `d974817`).
   - Fixed all 3 mechanical clippy warnings (`clippy::needless_lifetimes` in `crates/h5p-core/src/libraries.rs`; 2× `clippy::io_other_error` in `crates/app-tauri/src/main.rs`).
-  - Added `.github/workflows/ci.yml` targeting `macos-14` (Apple Silicon).
+  - Added `.github/workflows/ci.yml` targeting `macos-latest` (Apple Silicon; switched from `macos-14` after GitHub Actions rejected `macos-14-arm64-us-xl`).
   - Enabled `tower-http` `trace` feature in `Cargo.toml`; added `TraceLayer::new_for_http()` (`debug` level) and `log_error_responses` middleware (`tracing::warn!` with method, path, status for >= 400).
   - Added `POST /h5p/client-log/{session_id}` (8 KB body limit, `tracing::warn!`, `204 No Content`) and inline JS `error` + `unhandledrejection` reporters in player page, editor host page, and editor inner iframe (`editor_bridge.js`).
   - Added offline tests `client_log_route_accepts_valid_and_rejects_oversized_payloads` and `player_and_editor_pages_include_client_error_reporter` in `crates/h5p-core/tests/synthetic_engine.rs`.

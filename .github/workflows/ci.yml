@@ -7,7 +7,7 @@ on:
 jobs:
   check:
     name: Format, Lint, Build, and Test (macOS Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
