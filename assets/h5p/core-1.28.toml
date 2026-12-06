@@ -51,9 +51,9 @@ editor_styles = [
 ]
 
 # H5P Editor 1.28.2 scripts loaded inside the editor iframe
+# Note: the chosen `language/<lang>.js` file is inserted directly after `scripts/h5peditor.js` at render time.
 editor_scripts = [
   "scripts/h5peditor.js",
-  "language/en.js",
   "scripts/h5p-hub-client.js",
   "scripts/h5peditor-semantic-structure.js",
   "scripts/h5peditor-library-selector.js",
@@ -88,7 +88,7 @@ editor_scripts = [
 ]
 
 # Editor outer-frame loader scripts
+# Note: `scripts/h5peditor-init.js` is intentionally omitted because `editor_bridge.js` replaces it.
 editor_host_scripts = [
   "scripts/h5peditor-editor.js",
-  "scripts/h5peditor-init.js",
 ]

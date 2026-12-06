@@ -16,6 +16,15 @@ fn manifest_loads_core_128() {
         .iter()
         .any(|s| s == "js/h5p-tooltip.js"));
     assert!(m.editor_styles.iter().any(|s| s == "libs/cropper.css"));
+    assert!(!m.editor_scripts.iter().any(|s| s.starts_with("language/")));
+    assert!(m
+        .editor_host_scripts
+        .iter()
+        .any(|s| s == "scripts/h5peditor-editor.js"));
+    assert!(!m
+        .editor_host_scripts
+        .iter()
+        .any(|s| s == "scripts/h5peditor-init.js"));
 }
 
 #[test]

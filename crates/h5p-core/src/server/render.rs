@@ -55,15 +55,41 @@ fn client_error_reporter_script(url_prefix: &str, session_id: &str, source: &str
     )
 }
 
+fn resolve_editor_language(editor_dir: &std::path::Path, requested: &str) -> String {
+    let norm = requested.trim().replace('_', "-").to_ascii_lowercase();
+    if !norm.is_empty() && norm.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        if editor_dir.join(format!("language/{norm}.js")).is_file() {
+            return norm;
+        }
+        if let Some((base, _)) = norm.split_once('-') {
+            if editor_dir.join(format!("language/{base}.js")).is_file() {
+                return base.to_string();
+            }
+        }
+    }
+    "en".to_string()
+}
+
 pub async fn render_player(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
+    Query(q): Query<RenderQuery>,
 ) -> Response {
     let Ok(session_arc) = state.workspace.get_session(&session_id) else {
         return (StatusCode::NOT_FOUND, "Session not found").into_response();
     };
     let manifest = &state.workspace.manifest;
     let ver = &manifest.h5p_version;
+    let l10n_dir = state
+        .workspace
+        .assets
+        .core_dir
+        .parent()
+        .map(|p| p.join("l10n"));
+    let lang = resolve_editor_language(
+        &state.workspace.assets.editor_dir,
+        q.lang.as_deref().unwrap_or("en"),
+    );
 
     let (h5p_json, content_json, view, user_data) = {
         let s = session_arc.read();
@@ -161,7 +187,7 @@ pub async fn render_player(
             "setFinished": state.prefixed(&format!("/h5p/ajax/{session_id}?action=set-finished"))
         },
         "core": { "styles": core_styles, "scripts": core_scripts },
-        "l10n": { "H5P": default_client_l10n() },
+        "l10n": { "H5P": default_client_l10n(l10n_dir.as_deref(), &lang) },
         "contents": {
             content_key: {
                 "library": resolved_main_id.ubername(),
@@ -198,7 +224,7 @@ pub async fn render_player(
     let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "player");
 
     Html(format!(
-        "<!doctype html><html class=\"h5p-iframe\" lang=\"en\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html class=\"h5p-iframe\" lang=\"{lang}\"><head><meta charset=\"utf-8\">\
         {reporter_script}{style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
         <script>window.H5PIntegration={integration_json};</script>{script_tags}</head>\
         <body><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></body></html>"
@@ -218,7 +244,17 @@ pub async fn render_editor(
     };
     let manifest = &state.workspace.manifest;
     let ver = &manifest.h5p_version;
-    let lang = q.lang.unwrap_or_else(|| "en".to_string());
+    let l10n_dir = state
+        .workspace
+        .assets
+        .core_dir
+        .parent()
+        .map(|p| p.join("l10n"));
+    let lang = resolve_editor_language(
+        &state.workspace.assets.editor_dir,
+        q.lang.as_deref().unwrap_or("en"),
+    );
+    let lang_script_rel = format!("language/{lang}.js");
 
     let (h5p_json, content_json) = {
         let s = session_arc.read();
@@ -251,12 +287,17 @@ pub async fn render_editor(
         .iter()
         .map(|s| state.prefixed(&format!("/h5p/core/{s}?version={ver}")))
         .collect();
-    iframe_js.extend(
-        manifest
-            .editor_scripts
-            .iter()
-            .map(|s| state.prefixed(&format!("/h5p/editor/{s}?version={ver}"))),
-    );
+    let mut inserted_lang = false;
+    for s in &manifest.editor_scripts {
+        iframe_js.push(state.prefixed(&format!("/h5p/editor/{s}?version={ver}")));
+        if s == "scripts/h5peditor.js" {
+            iframe_js.push(state.prefixed(&format!("/h5p/editor/{lang_script_rel}?version={ver}")));
+            inserted_lang = true;
+        }
+    }
+    if !inserted_lang {
+        iframe_js.push(state.prefixed(&format!("/h5p/editor/{lang_script_rel}?version={ver}")));
+    }
 
     let integration = json!({
         "url": state.prefixed("/h5p"),
@@ -272,7 +313,7 @@ pub async fn render_editor(
             "contentUserData": state.prefixed(&format!("/h5p/content-user-data/{session_id}/:contentId/:dataType/:subContentId")),
             "setFinished": state.prefixed(&format!("/h5p/ajax/{session_id}?action=set-finished"))
         },
-        "l10n": { "H5P": default_client_l10n() },
+        "l10n": { "H5P": default_client_l10n(l10n_dir.as_deref(), &lang) },
         "editor": {
             "ajaxPath": state.prefixed(&format!("/h5p/ajax/{session_id}?action=")),
             "apiVersion": {
@@ -280,8 +321,8 @@ pub async fn render_editor(
                 "minorVersion": manifest.core_api_minor
             },
             "assets": { "css": iframe_css, "js": iframe_js },
-            "copyrightSemantics": default_copyright_semantics(),
-            "metadataSemantics": default_metadata_semantics(),
+            "copyrightSemantics": default_copyright_semantics(l10n_dir.as_deref(), &lang),
+            "metadataSemantics": default_metadata_semantics(l10n_dir.as_deref(), &lang),
             "fileIcon": {
                 "path": state.prefixed(&format!("/h5p/editor/images/binary-file.png?version={ver}")),
                 "width": 100,
@@ -311,11 +352,11 @@ pub async fn render_editor(
             format!(r#"<script src="{u}"></script>"#)
         })
         .collect();
-    let editor_host_js = state.prefixed(&format!(
-        "/h5p/editor/scripts/h5peditor-editor.js?version={ver}"
-    ));
-    host_scripts.push(format!(r#"<script src="{editor_host_js}"></script>"#));
-    let editor_lang_js = state.prefixed(&format!("/h5p/editor/language/en.js?version={ver}"));
+    for s in &manifest.editor_host_scripts {
+        let u = state.prefixed(&format!("/h5p/editor/{s}?version={ver}"));
+        host_scripts.push(format!(r#"<script src="{u}"></script>"#));
+    }
+    let editor_lang_js = state.prefixed(&format!("/h5p/editor/{lang_script_rel}?version={ver}"));
     host_scripts.push(format!(r#"<script src="{editor_lang_js}"></script>"#));
 
     let integration_json =
@@ -328,7 +369,7 @@ pub async fn render_editor(
     let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "editor");
 
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
         {reporter_script}{styles}<style>\
         html,body{{margin:0;padding:16px;background:#f6f7f9;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}}\
         #editor-root{{max-width:var(--editor-max-width,1240px);margin:0 auto;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:12px;}}\

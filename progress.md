@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
 - **Active Phase:** Phase 1 — Core Engine Hardening (`crates/h5p-core`)
-- **Active Work Package:** `WP-14` — Learner state resume (`D11`) — **COMPLETED** (on `wp-14-learner-state-resume`)
-- **Branch:** `wp-14-learner-state-resume` (from `main` at `cd67038`)
-- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-14`–`WP-16`, `WP-20`–`WP-24`).
-- **Current Point in Implementation:** `WP-14` complete and verified (26 offline tests pass + `integration_v128`). Remaining before v0.1 complete: `WP-15` (EN/DE/FR/ES localization & manifest cleanup), `WP-16` (library upload & extraction limits), and Phase 2 (`WP-20`–`WP-24`).
+- **Active Work Package:** `WP-15` — Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — **COMPLETED** (on `wp-15-localization-and-manifest`)
+- **Branch:** `wp-15-localization-and-manifest` (from `main` at `dcc18cb`)
+- **Target Scope for v0.1:** Phase 2 and all prior work packages finished (`WP-16`, `WP-20`–`WP-24` remaining).
+- **Current Point in Implementation:** `WP-15` complete and verified (28 offline tests + `integration_v128` pass). Last package in Phase 1 is **WP-16 (Library upload & local install — D16, D17)**, followed by Phase 2 (`WP-20`–`WP-24`).
 
 ---
 
@@ -35,9 +35,9 @@
   - [x] **WP-11** Unused media pruning on save — *completed, merged & pushed*
   - [x] **WP-12** Server lockdown (`D9`) — *completed, merged & pushed*
   - [x] **WP-13** Non-blocking I/O (`D10`) — *completed, merged & pushed*
-  - [x] **WP-14** Learner state resume (`D11`) — *completed & verified*
-  - [ ] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) ← **NEXT UNBLOCKED**
-  - [ ] **WP-16** Library upload and local install (`D16`, `D17`)
+  - [x] **WP-14** Learner state resume (`D11`) — *completed, verified in app, merged & pushed*
+  - [x] **WP-15** Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`) — *completed & verified*
+  - [ ] **WP-16** Library upload and local install (`D16`, `D17`) ← **NEXT UNBLOCKED**
 - [ ] **Phase 2 — Native macOS Desktop UX & Multi-Window**
   - [ ] **WP-20** Reliable dirty tracking (`D7`)
   - [ ] **WP-21** Unsaved-changes guard and session lifecycle (`D8`, `D15`)
@@ -194,6 +194,20 @@
 
 ---
 
+## Current Work Package: WP-15 — Localization (EN/DE/FR/ES) and manifest cleanup (`D12`, `D13`)
+
+**Goal:** Resolve editor language files dynamically from `?lang=` (`<lang>.js` -> base `<lang>.js` -> `en.js`), make `core-1.28.toml` the single source for core/editor scripts, and provide clean EN/DE/FR/ES core & semantics translations with `assets/h5p/l10n/<lang>.json` override support.
+
+### Checklist
+
+- [x] **Step 1:** Clean up `assets/h5p/core-1.28.toml` (remove `language/en.js` from `editor_scripts`; remove `scripts/h5peditor-init.js` from `editor_host_scripts` with comment).
+- [x] **Step 2:** Implement dynamic language file resolution and manifest-driven `editor_host_scripts` in `crates/h5p-core/src/server/render.rs`.
+- [x] **Step 3:** Add clean EN/DE/FR/ES core & semantics translations (`crates/h5p-core/src/l10n/{de,fr,es}.json`) and `assets/h5p/l10n/<lang>.json` disk-override loader in `crates/h5p-core/src/defaults.rs`.
+- [x] **Step 4:** Pass `&lang=${encodeURIComponent(navigator.language)}` from `ui/src/main.ts` to editor and player URLs.
+- [x] **Step 5:** Update `manifest_loads_core_128`, add `crates/h5p-core/tests/localization.rs`, verify `grep -n 'language/en.js\|h5peditor-editor.js' crates/h5p-core/src` is empty, and run full verification.
+
+---
+
 ## Progress Log
 
 - **Step 0 (Completed):** Reviewed `plan/plan.md`, `plan/guide.new.md`, `ui/src/main.ts`, `ui/package.json`, and `README.md`. Confirmed `D1` (`setViewMode` body unclosed at line 128, closing lines at 303–307) and `D19` (`README.md` references `libraries-classic` and `~15 KB`). Created branch `wp-01-fix-ui-entry-point` and initialized `progress.md`.
@@ -293,11 +307,18 @@
   - `crates/h5p-core/src/server/render.rs`: added `"user": { "name": "H5P Studio", "mail": "studio@localhost" }` and `build_content_user_data` to preload stored session state into `H5PIntegration.contents['cid-<id>'].contentUserData` (falling back to `[{ "state": "{}" }]`).
   - `crates/h5p-core/tests/learner_state.rs`: added router-level test covering empty read (`false`), `user` field, state post + player preload, preservation across identical params, clearing on edited params, and deletion via `data=0`.
   - All checks passed: `ui build`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (26 passed, 11 ignored), `integration_v128 --include-ignored` (3 passed).
+  - Owner confirmed learner state resume & Reset Learner State work as expected; merged `wp-14-learner-state-resume` into `main` and pushed (`dcc18cb`).
+- **WP-15 Steps 1–5 (Completed):**
+  - `assets/h5p/core-1.28.toml`: removed `language/en.js` from `editor_scripts` and `scripts/h5peditor-init.js` from `editor_host_scripts` (documented replacement by `editor_bridge.js`).
+  - `crates/h5p-core/src/l10n/{de,fr,es}.json` & `crates/h5p-core/src/defaults.rs`: added own clean EN/DE/FR/ES translations for `client`, `copyrightSemantics`, and `metadataSemantics` (preserving all H5P license/role option trees) plus `assets/h5p/l10n/<lang>.json` disk-override loader.
+  - `crates/h5p-core/src/server/render.rs`: added `resolve_editor_language` (`<lang>.js` → base `<lang>.js` → `en.js`), inserted chosen language file right after `scripts/h5peditor.js`, loaded host scripts from `manifest.editor_host_scripts`, and passed localized core/semantics strings to both player and editor pages.
+  - `ui/src/main.ts`: passed `&lang=${encodeURIComponent(navigator.language || 'en')}` to editor and player URLs.
+  - `crates/h5p-core/tests/{integration_v128.rs,localization.rs}` & `tests/data/editor/language/`: updated manifest test and added offline tests for `de`, `de-AT`, `fr`, `es-MX`, `pt-BR`, `xx` fallback, and disk override `it.json`.
+  - All checks passed: `grep -rn 'language/en.js\|h5peditor-editor.js' crates/h5p-core/src` empty, `ui build` (`21.88 kB` JS, `2.61 kB` CSS), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace`, `cargo test -p h5p-core` (28 passed, 11 ignored), `integration_v128 --include-ignored` (3 passed).
 
 ---
 
 ## Next Up (v0.1 Roadmap)
 
-1. **WP-15 (Localization EN/DE/FR/ES & manifest cleanup — D12, D13):** Clean own translations for EN, DE, FR, ES + dynamic editor language files + make `core-1.28.toml` single source.
-2. **WP-16 (Library upload & local install — D16, D17):** `library-upload` into user overlay + archive extraction limits.
-3. **Phase 2 (`WP-20`–`WP-24`):** Dirty tracking, unsaved-changes guard, multi-window, crash recovery (single-instance per Q7), settings persistence & macOS polish.
+1. **WP-16 (Library upload & local install — D16, D17):** `library-upload` into writable user overlay, replaceable `LibraryStore`, archive extraction limits, and offline error messages for `library-install`/`get-content`.
+2. **Phase 2 (`WP-20`–`WP-24`):** Dirty tracking, unsaved-changes guard, multi-window, crash recovery (single-instance per Q7), settings persistence & macOS polish.

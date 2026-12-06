@@ -67,12 +67,17 @@ async function updateChrome() {
   }
 }
 
+function currentUiLang(): string {
+  return encodeURIComponent(navigator.language || 'en');
+}
+
 function loadSessionFrames(doc: DocumentSummary) {
   currentDoc = doc;
   const bust = Date.now();
-  $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}`;
+  const lang = currentUiLang();
+  $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}&lang=${lang}`;
   if (viewMode !== 'edit') {
-    $framePreview.src = `${serverUrl}/view/player/${doc.sessionId}?t=${bust}`;
+    $framePreview.src = `${serverUrl}/view/player/${doc.sessionId}?t=${bust}&lang=${lang}`;
   } else {
     $framePreview.src = 'about:blank';
   }
@@ -118,7 +123,7 @@ async function syncAndRefreshPreview() {
   } catch {
     // Fall back to existing state if editor has no selection yet
   }
-  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
+  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}`;
 }
 
 async function setViewMode(mode: ViewMode) {
@@ -267,7 +272,7 @@ async function init() {
     if (!currentDoc) return;
     try {
       await invoke('reset_learner_state', { sessionId: currentDoc.sessionId });
-      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}`;
+      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}`;
       setStatus('Learner state reset');
     } catch (err) {
       setStatus(`Reset failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
