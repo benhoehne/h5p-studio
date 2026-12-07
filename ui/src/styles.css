@@ -253,13 +253,23 @@ h4 {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--bg);
 }
 
 .pane iframe {
   width: 100%;
+  max-width: var(--canvas-max-width, 1240px);
+  margin: 0 auto;
   height: 100%;
   border: none;
   background: #fff;
+  box-shadow: 0 0 0 1px var(--border);
+  transition: max-width 0.14s ease;
+}
+
+.workspace.canvas-full .pane iframe {
+  max-width: 100%;
+  box-shadow: none;
 }
 
 .workspace.mode-edit .pane-editor {

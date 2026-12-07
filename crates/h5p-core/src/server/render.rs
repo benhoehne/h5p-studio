@@ -222,13 +222,18 @@ pub async fn render_player(
     let integration_json =
         escape_json_for_script(&serde_json::to_string(&integration).unwrap_or_default());
     let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "player");
-    let xapi_script = r#"<script>(function(){function attach(){if(!window.H5P||!window.H5P.externalDispatcher)return false;window.H5P.externalDispatcher.on('xAPI',function(ev){try{if(window.parent&&window.parent!==window){var stmt=ev&&ev.data&&ev.data.statement?ev.data.statement:(ev&&ev.data?ev.data:null);window.parent.postMessage({type:'h5p-xapi-event',timestamp:Date.now(),statement:stmt},'*');}}catch(_){}});return true;}if(!attach()){window.addEventListener('DOMContentLoaded',function(){attach();});}document.addEventListener('click',function(ev){try{var el=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(!el)return;var href=el.href||'';if((href.indexOf('https://')===0||href.indexOf('http://')===0)&&href.indexOf('http://127.0.0.1:')!==0){ev.preventDefault();if(window.parent&&window.parent!==window){window.parent.postMessage({type:'h5p-open-external',url:href},'*');}}}catch(_){}},true);})();</script>"#;
+    let xapi_script = r#"<script>(function(){function applyWidth(w){var val=w||'100%';document.documentElement.style.setProperty('--player-max-width',val);var root=document.getElementById('player-root');if(root){root.style.maxWidth=val;}try{window.dispatchEvent(new Event('resize'));if(window.H5P&&window.H5P.jQuery){window.H5P.jQuery(window).trigger('resize');}if(window.H5P&&Array.isArray(window.H5P.instances)){for(var i=0;i<window.H5P.instances.length;i++){window.H5P.trigger(window.H5P.instances[i],'resize');}}}catch(_){}}window.addEventListener('message',function(ev){if(ev.source!==window.parent)return;var msg=ev.data;if(msg&&typeof msg==='object'&&msg.type==='h5p-set-width'){applyWidth(msg.width);requestAnimationFrame(function(){applyWidth(msg.width);});}});function attach(){if(!window.H5P||!window.H5P.externalDispatcher)return false;window.H5P.externalDispatcher.on('xAPI',function(ev){try{if(window.parent&&window.parent!==window){var stmt=ev&&ev.data&&ev.data.statement?ev.data.statement:(ev&&ev.data?ev.data:null);window.parent.postMessage({type:'h5p-xapi-event',timestamp:Date.now(),statement:stmt},'*');}}catch(_){}});return true;}if(!attach()){window.addEventListener('DOMContentLoaded',function(){attach();});}document.addEventListener('click',function(ev){try{var el=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(!el)return;var href=el.href||'';if((href.indexOf('https://')===0||href.indexOf('http://')===0)&&href.indexOf('http://127.0.0.1:')!==0){ev.preventDefault();if(window.parent&&window.parent!==window){window.parent.postMessage({type:'h5p-open-external',url:href},'*');}}}catch(_){}},true);})();</script>"#;
 
     Html(format!(
-        "<!doctype html><html class=\"h5p-iframe\" lang=\"{lang}\"><head><meta charset=\"utf-8\">\
-        {reporter_script}{style_tags}<style>html,body{{margin:0;padding:16px;background:#fff;}}</style>\
+        "<!doctype html><html class=\"h5p-iframe\" lang=\"{lang}\" style=\"--player-max-width:100%\"><head><meta charset=\"utf-8\">\
+        {reporter_script}{style_tags}<style>\
+        html.h5p-iframe,html.h5p-iframe>body{{margin:0;padding:14px;background:#fff;box-sizing:border-box;width:100%;}}\
+        html.h5p-iframe #player-root{{width:100%;max-width:var(--player-max-width,100%);margin:0 auto;box-sizing:border-box;}}\
+        html.h5p-iframe.h5p-fullscreen,html.h5p-iframe.h5p-fullscreen>body{{padding:0;background:#000;}}\
+        html.h5p-iframe.h5p-fullscreen #player-root{{max-width:none;}}\
+        </style>\
         <script>window.H5PIntegration={integration_json};</script>{script_tags}{xapi_script}</head>\
-        <body><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></body></html>"
+        <body><div id=\"player-root\"><div class=\"h5p-content\" data-content-id=\"{session_id}\"></div></div></body></html>"
     ))
     .into_response()
 }
@@ -368,12 +373,11 @@ pub async fn render_editor(
     });
     let init_json = escape_json_for_script(&serde_json::to_string(&init_obj).unwrap_or_default());
     let reporter_script = client_error_reporter_script(&state.url_prefix, &session_id, "editor");
-
     let html = format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"{lang}\" style=\"--editor-max-width:100%\"><head><meta charset=\"utf-8\">\
         {reporter_script}{styles}<style>\
-        html,body{{margin:0;padding:16px;background:#f6f7f9;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}}\
-        #editor-root{{max-width:var(--editor-max-width,1240px);margin:0 auto;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08);padding:12px;}}\
+        html,body{{margin:0;padding:14px;background:#fff;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}}\
+        #editor-root{{width:100%;max-width:var(--editor-max-width,100%);box-sizing:border-box;margin:0 auto;background:#fff;}}\
         </style><script>window.H5PIntegration={integration_json};window.__H5P_STUDIO_INIT__={init_json};</script>\
         {scripts}</head><body><div id=\"editor-root\"><div id=\"h5p-editor-mount\">Loading H5P Editor...</div></div>\
         <script>{EDITOR_BRIDGE_JS}</script></body></html>",

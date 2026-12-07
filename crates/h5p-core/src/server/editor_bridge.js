@@ -123,7 +123,25 @@
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'h5p-set-width') {
-      document.documentElement.style.setProperty('--editor-max-width', msg.width || '1240px');
+      var w = msg.width || '1240px';
+      document.documentElement.style.setProperty('--editor-max-width', w);
+      var root = document.getElementById('editor-root');
+      if (root) {
+        root.style.maxWidth = w;
+      }
+      var notifyResize = function () {
+        try {
+          if (editor && typeof editor.resize === 'function') {
+            editor.resize(true);
+          }
+          if (editor && editor.iframeWindow) {
+            editor.iframeWindow.dispatchEvent(new Event('resize'));
+          }
+          window.dispatchEvent(new Event('resize'));
+        } catch (_) {}
+      };
+      notifyResize();
+      requestAnimationFrame(notifyResize);
       return;
     }
     if (msg.type === 'h5p-request-snapshot') {

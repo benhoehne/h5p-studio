@@ -303,6 +303,18 @@ interface RecoverableSession {
   updatedAtMs: number;
 }
 
+function currentUiWidth(): string {
+  return encodeURIComponent($selWidth?.value || appSettings.editorWidth || '1240px');
+}
+
+function applyCanvasWidth(width: string) {
+  const val = width || '1240px';
+  $workspace.style.setProperty('--canvas-max-width', val);
+  $workspace.classList.toggle('canvas-full', val === '100%');
+  $frameEditor.contentWindow?.postMessage({ type: 'h5p-set-width', width: '100%' }, '*');
+  $framePreview.contentWindow?.postMessage({ type: 'h5p-set-width', width: '100%' }, '*');
+}
+
 function loadSessionFrames(doc: DocumentSummary) {
   currentDoc = doc;
   baselineSnapshot = null;
@@ -311,9 +323,10 @@ function loadSessionFrames(doc: DocumentSummary) {
   clearXapiLog();
   const bust = Date.now();
   const lang = currentUiLang();
-  $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}&lang=${lang}`;
+  const width = currentUiWidth();
+  $frameEditor.src = `${serverUrl}/view/editor/${doc.sessionId}?t=${bust}&lang=${lang}&width=${width}`;
   if (viewMode !== 'edit') {
-    $framePreview.src = `${serverUrl}/view/player/${doc.sessionId}?t=${bust}&lang=${lang}`;
+    $framePreview.src = `${serverUrl}/view/player/${doc.sessionId}?t=${bust}&lang=${lang}&width=${width}`;
   } else {
     $framePreview.src = 'about:blank';
   }
@@ -446,7 +459,7 @@ async function syncAndRefreshPreview() {
   } catch {
     // Fall back to existing state if editor has no selection yet
   }
-  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}`;
+  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}&width=${currentUiWidth()}`;
 }
 
 async function setViewMode(mode: ViewMode) {
@@ -521,10 +534,7 @@ window.addEventListener('message', (ev) => {
   }
   if (ev.source !== $frameEditor.contentWindow) return;
   if (msg.type === 'h5p-editor-ready') {
-    $frameEditor.contentWindow?.postMessage(
-      { type: 'h5p-set-width', width: $selWidth.value },
-      '*'
-    );
+    applyCanvasWidth($selWidth.value);
     if (!baselineFailed) {
       void settleBaseline(baselineGeneration);
     }
@@ -789,7 +799,7 @@ async function init() {
     const width = $setDefaultWidth.value;
     appSettings.editorWidth = width;
     $selWidth.value = width;
-    $frameEditor.contentWindow?.postMessage({ type: 'h5p-set-width', width }, '*');
+    applyCanvasWidth(width);
     void invoke('update_settings', { patch: { editorWidth: width } });
     setStatus(`Default editor width set to ${width === '100%' ? 'Full' : width}`, 'ok');
   });
@@ -845,7 +855,7 @@ async function init() {
     if (!currentDoc) return;
     try {
       await invoke('reset_learner_state');
-      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}`;
+      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}&width=${currentUiWidth()}`;
       setStatus('Learner state reset');
     } catch (err) {
       setStatus(`Reset failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
@@ -870,13 +880,13 @@ async function init() {
     $btnToggleXapi.classList.remove('active');
   });
 
+  $frameEditor.addEventListener('load', () => applyCanvasWidth($selWidth.value));
+  $framePreview.addEventListener('load', () => applyCanvasWidth($selWidth.value));
+
   $selWidth.addEventListener('change', () => {
     appSettings.editorWidth = $selWidth.value;
     $setDefaultWidth.value = $selWidth.value;
-    $frameEditor.contentWindow?.postMessage(
-      { type: 'h5p-set-width', width: $selWidth.value },
-      '*'
-    );
+    applyCanvasWidth($selWidth.value);
     void invoke('update_settings', { patch: { editorWidth: $selWidth.value } });
   });
 
@@ -954,6 +964,7 @@ async function init() {
       splitRatio: boot.settings.splitRatio ?? 0.5,
     };
     $selWidth.value = appSettings.editorWidth;
+    applyCanvasWidth(appSettings.editorWidth);
     currentSplitRatio = applySplitRatio(appSettings.splitRatio);
     viewMode = appSettings.defaultViewMode;
     $workspace.className = `workspace mode-${viewMode}`;
