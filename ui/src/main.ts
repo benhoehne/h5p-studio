@@ -15,12 +15,47 @@ interface DocumentSummary {
   hasV128: boolean;
 }
 
+type LibraryImportPolicy = 'ask' | 'auto' | 'never';
+
 interface AppSettings {
   librarySet: LibrarySet;
+  defaultViewMode: ViewMode;
   editorWidth: string;
   editorLanguage: string;
+  libraryImportPolicy: LibraryImportPolicy;
   splitRatio: number;
 }
+
+interface LibraryCandidate {
+  folderName: string;
+  machineName: string;
+  title: string;
+  majorVersion: number;
+  minorVersion: number;
+  patchVersion: number;
+  existingPatchVersion: number | null;
+}
+
+interface InstalledLibraryInfo {
+  folderName: string;
+  machineName: string;
+  title: string;
+  majorVersion: number;
+  minorVersion: number;
+  patchVersion: number;
+  runnable: boolean;
+  isUserInstalled: boolean;
+}
+
+let appSettings: AppSettings = {
+  librarySet: 'v128',
+  defaultViewMode: 'edit',
+  editorWidth: '1240px',
+  editorLanguage: 'auto',
+  libraryImportPolicy: 'ask',
+  splitRatio: 0.5,
+};
+const checkedLibrarySessions = new Set<string>();
 
 interface BootstrapResponse {
   serverUrl: string;
@@ -63,7 +98,6 @@ const $framePreview = document.getElementById('frame-preview') as HTMLIFrameElem
 const $statusFile = document.getElementById('status-file') as HTMLElement;
 const $statusMsg = document.getElementById('status-msg') as HTMLElement;
 const $statusMeta = document.getElementById('status-meta') as HTMLElement;
-const $selLang = document.getElementById('sel-lang') as HTMLSelectElement;
 const $selWidth = document.getElementById('sel-width') as HTMLSelectElement;
 const $splitDivider = document.getElementById('split-divider') as HTMLElement;
 const $btnToggleXapi = document.getElementById('btn-toggle-xapi') as HTMLButtonElement;
@@ -218,9 +252,37 @@ async function updateChrome() {
 }
 
 function currentUiLang(): string {
-  const chosen = $selLang?.value || 'auto';
+  const chosen = appSettings.editorLanguage || 'auto';
   const lang = chosen === 'auto' ? navigator.language || 'en' : chosen;
   return encodeURIComponent(lang);
+}
+
+async function checkSessionLibraryUpdates(sessionId: string) {
+  if (checkedLibrarySessions.has(sessionId)) return;
+  checkedLibrarySessions.add(sessionId);
+  if (appSettings.libraryImportPolicy === 'never') return;
+
+  try {
+    const candidates = await invoke<LibraryCandidate[]>('check_session_library_updates');
+    if (!candidates || candidates.length === 0) return;
+
+    let shouldInstall = appSettings.libraryImportPolicy === 'auto';
+    if (!shouldInstall) {
+      shouldInstall = await invoke<boolean>('confirm_install_libraries', { candidates });
+    }
+    if (!shouldInstall) return;
+
+    const count = await invoke<number>('install_session_libraries');
+    if (count > 0 && currentDoc && currentDoc.sessionId === sessionId) {
+      setStatus(
+        `Installed/updated ${count} ${count === 1 ? 'library' : 'libraries'} into H5P Studio`,
+        'ok'
+      );
+      loadSessionFrames(currentDoc);
+    }
+  } catch (err) {
+    console.warn('Library update check failed:', err);
+  }
 }
 
 function applySplitRatio(ratio: number) {
@@ -256,6 +318,9 @@ function loadSessionFrames(doc: DocumentSummary) {
     $framePreview.src = 'about:blank';
   }
   void updateChrome();
+  if (doc.sourcePath) {
+    void checkSessionLibraryUpdates(doc.sessionId);
+  }
 }
 
 function setDirtyState(dirty: boolean) {
@@ -404,25 +469,6 @@ async function guardUnsaved(): Promise<boolean> {
   return false;
 }
 
-async function doNew() {
-  try {
-    await invoke('new_document');
-    setStatus('Opened new H5P window');
-  } catch (err) {
-    setStatus(`New failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
-  }
-}
-
-async function doOpenDialog() {
-  try {
-    setStatus('Opening…');
-    const opened = await invoke<boolean>('open_document_dialog');
-    setStatus(opened ? 'Opened document' : 'Open canceled', opened ? 'ok' : '');
-  } catch (err) {
-    setStatus(`Open failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
-  }
-}
-
 async function doSave(forceSaveAs = false): Promise<boolean> {
   if (!currentDoc) return false;
   try {
@@ -542,6 +588,117 @@ const $expEmbedWrap = document.getElementById('exp-embed-wrap') as HTMLElement;
 const $expShowEmbed = document.getElementById('exp-show-embed') as HTMLInputElement;
 const $expExtraCss = document.getElementById('exp-extra-css') as HTMLTextAreaElement;
 
+const $settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
+const $setDefaultMode = document.getElementById('set-default-mode') as HTMLSelectElement;
+const $setDefaultWidth = document.getElementById('set-default-width') as HTMLSelectElement;
+const $setDefaultLang = document.getElementById('set-default-lang') as HTMLSelectElement;
+const $setLibPolicy = document.getElementById('set-lib-policy') as HTMLSelectElement;
+const $libSearch = document.getElementById('lib-search') as HTMLInputElement;
+const $libSummary = document.getElementById('lib-summary') as HTMLElement;
+const $libList = document.getElementById('lib-list') as HTMLElement;
+
+let installedLibrariesCache: InstalledLibraryInfo[] = [];
+
+function renderLibrariesList() {
+  const q = $libSearch.value.trim().toLowerCase();
+  const filtered = q
+    ? installedLibrariesCache.filter(
+        (l) =>
+          l.title.toLowerCase().includes(q) ||
+          l.machineName.toLowerCase().includes(q) ||
+          l.folderName.toLowerCase().includes(q)
+      )
+    : installedLibrariesCache;
+  const userCount = installedLibrariesCache.filter((l) => l.isUserInstalled).length;
+  $libSummary.textContent = `${installedLibrariesCache.length} installed (${userCount} user-installed / overrides)${q ? ` · showing ${filtered.length}` : ''}`;
+
+  $libList.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'xapi-empty';
+    empty.textContent = 'No libraries match your filter.';
+    $libList.appendChild(empty);
+    return;
+  }
+
+  for (const lib of filtered) {
+    const row = document.createElement('div');
+    row.className = 'lib-row';
+
+    const info = document.createElement('div');
+    info.className = 'lib-info';
+    const title = document.createElement('div');
+    title.className = 'lib-title';
+    title.textContent = lib.title;
+    const meta = document.createElement('div');
+    meta.className = 'lib-meta';
+    meta.textContent = `${lib.machineName} · v${lib.majorVersion}.${lib.minorVersion}.${lib.patchVersion}`;
+    info.append(title, meta);
+
+    const right = document.createElement('div');
+    right.className = 'lib-right';
+    const badge = document.createElement('span');
+    badge.className = `badge ${lib.isUserInstalled ? 'badge-user' : 'badge-bundled'}`;
+    badge.textContent = lib.isUserInstalled ? 'User' : 'Bundled';
+    right.appendChild(badge);
+
+    if (lib.isUserInstalled) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn small danger';
+      del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        try {
+          const deleted = await invoke<boolean>('delete_installed_library', {
+            folderName: lib.folderName,
+          });
+          if (deleted) {
+            setStatus(`Deleted library ${lib.folderName}`, 'ok');
+            await refreshInstalledLibraries();
+          }
+        } catch (err) {
+          setStatus(`Delete failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+        }
+      });
+      right.appendChild(del);
+    }
+
+    row.append(info, right);
+    $libList.appendChild(row);
+  }
+}
+
+async function refreshInstalledLibraries() {
+  try {
+    installedLibrariesCache = await invoke<InstalledLibraryInfo[]>('list_installed_libraries');
+    renderLibrariesList();
+  } catch (err) {
+    $libSummary.textContent = `Failed to load libraries: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+function setSettingsTab(tab: 'general' | 'libraries') {
+  document.querySelectorAll<HTMLButtonElement>('#settings-dialog .tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  (document.getElementById('tab-general') as HTMLElement).hidden = tab !== 'general';
+  (document.getElementById('tab-libraries') as HTMLElement).hidden = tab !== 'libraries';
+  if (tab === 'libraries') {
+    void refreshInstalledLibraries();
+  }
+}
+
+function openSettingsDialog(initialTab: 'general' | 'libraries' = 'general') {
+  $setDefaultMode.value = appSettings.defaultViewMode || 'edit';
+  $setDefaultWidth.value = appSettings.editorWidth || '1240px';
+  $setDefaultLang.value = appSettings.editorLanguage || 'auto';
+  $setLibPolicy.value = appSettings.libraryImportPolicy || 'ask';
+  setSettingsTab(initialTab);
+  if (!$settingsDialog.open) {
+    $settingsDialog.showModal();
+  }
+}
+
 function syncExportDialogFields() {
   const isScorm = $expFormat.value === 'scorm';
   $expMasteryWrap.style.display = isScorm ? '' : 'none';
@@ -552,7 +709,8 @@ function syncExportDialogFields() {
 function openExportDialog(defaultFormat: 'scorm' | 'html') {
   if (!currentDoc) return;
   $expFormat.value = defaultFormat;
-  const uiLang = ($selLang.value === 'auto' ? (navigator.language || 'en').slice(0, 2) : $selLang.value).toLowerCase();
+  const chosen = appSettings.editorLanguage || 'auto';
+  const uiLang = (chosen === 'auto' ? (navigator.language || 'en').slice(0, 2) : chosen).toLowerCase();
   if (['en', 'de', 'fr', 'es'].includes(uiLang)) {
     $expLang.value = uiLang;
   }
@@ -611,11 +769,67 @@ async function runExportFromDialog() {
 }
 
 async function init() {
-  document.getElementById('btn-new')?.addEventListener('click', () => void doNew());
-  document.getElementById('btn-open')?.addEventListener('click', () => void doOpenDialog());
-  document.getElementById('btn-save')?.addEventListener('click', () => void doSave(false));
-  document.getElementById('btn-save-as')?.addEventListener('click', () => void doSave(true));
-  document.getElementById('btn-export')?.addEventListener('click', () => openExportDialog('scorm'));
+  document.getElementById('btn-settings')?.addEventListener('click', () => openSettingsDialog('general'));
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => $settingsDialog.close());
+  document.querySelectorAll<HTMLButtonElement>('#settings-dialog .tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab as 'general' | 'libraries' | undefined;
+      if (tab) setSettingsTab(tab);
+    });
+  });
+
+  $setDefaultMode.addEventListener('change', () => {
+    const mode = $setDefaultMode.value as ViewMode;
+    appSettings.defaultViewMode = mode;
+    void invoke('update_settings', { patch: { defaultViewMode: mode } });
+    setStatus(`Default view mode set to ${mode}`, 'ok');
+  });
+
+  $setDefaultWidth.addEventListener('change', () => {
+    const width = $setDefaultWidth.value;
+    appSettings.editorWidth = width;
+    $selWidth.value = width;
+    $frameEditor.contentWindow?.postMessage({ type: 'h5p-set-width', width }, '*');
+    void invoke('update_settings', { patch: { editorWidth: width } });
+    setStatus(`Default editor width set to ${width === '100%' ? 'Full' : width}`, 'ok');
+  });
+
+  $setDefaultLang.addEventListener('change', () => {
+    const lang = $setDefaultLang.value;
+    appSettings.editorLanguage = lang;
+    void invoke('update_settings', { patch: { editorLanguage: lang } });
+    if (currentDoc) {
+      setStatus(`Editor language set to ${lang}`, 'ok');
+      loadSessionFrames(currentDoc);
+    }
+  });
+
+  $setLibPolicy.addEventListener('change', () => {
+    const policy = $setLibPolicy.value as LibraryImportPolicy;
+    appSettings.libraryImportPolicy = policy;
+    void invoke('update_settings', { patch: { libraryImportPolicy: policy } });
+    setStatus('Library import behavior updated', 'ok');
+  });
+
+  $libSearch.addEventListener('input', renderLibrariesList);
+  document.getElementById('btn-lib-add')?.addEventListener('click', async () => {
+    try {
+      const count = await invoke<number | null>('add_libraries_from_dialog');
+      if (count === null) return;
+      if (count === 0) {
+        setStatus('No new or newer libraries found in selected .h5p', 'ok');
+      } else {
+        setStatus(
+          `Added/updated ${count} ${count === 1 ? 'library' : 'libraries'} into H5P Studio`,
+          'ok'
+        );
+      }
+      await refreshInstalledLibraries();
+    } catch (err) {
+      setStatus(`Library import failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+    }
+  });
+
   $expFormat.addEventListener('change', syncExportDialogFields);
   $expUseBrand.addEventListener('change', syncExportDialogFields);
   document.getElementById('btn-export-cancel')?.addEventListener('click', () => $exportDialog.close());
@@ -656,16 +870,9 @@ async function init() {
     $btnToggleXapi.classList.remove('active');
   });
 
-  $selLang.addEventListener('change', async () => {
-    const lang = $selLang.value;
-    void invoke('update_settings', { patch: { editorLanguage: lang } });
-    if (currentDoc) {
-      setStatus(`Editor language set to ${lang}`, 'ok');
-      loadSessionFrames(currentDoc);
-    }
-  });
-
   $selWidth.addEventListener('change', () => {
+    appSettings.editorWidth = $selWidth.value;
+    $setDefaultWidth.value = $selWidth.value;
     $frameEditor.contentWindow?.postMessage(
       { type: 'h5p-set-width', width: $selWidth.value },
       '*'
@@ -704,6 +911,7 @@ async function init() {
   const currentWin = getCurrentWindow();
   await currentWin.listen<string>('menu-action', (event) => {
     switch (event.payload) {
+      case 'app_settings': openSettingsDialog('general'); break;
       case 'file_save': void doSave(false); break;
       case 'file_save_as': void doSave(true); break;
       case 'file_export_scorm': openExportDialog('scorm'); break;
@@ -737,9 +945,21 @@ async function init() {
   const boot = await invoke<BootstrapResponse>('bootstrap_app');
   serverUrl = boot.serverUrl;
   if (boot.settings) {
-    $selWidth.value = boot.settings.editorWidth || '1240px';
-    $selLang.value = boot.settings.editorLanguage || 'auto';
-    currentSplitRatio = applySplitRatio(boot.settings.splitRatio ?? 0.5);
+    appSettings = {
+      librarySet: boot.settings.librarySet || 'v128',
+      defaultViewMode: (boot.settings.defaultViewMode as ViewMode) || 'edit',
+      editorWidth: boot.settings.editorWidth || '1240px',
+      editorLanguage: boot.settings.editorLanguage || 'auto',
+      libraryImportPolicy: (boot.settings.libraryImportPolicy as LibraryImportPolicy) || 'ask',
+      splitRatio: boot.settings.splitRatio ?? 0.5,
+    };
+    $selWidth.value = appSettings.editorWidth;
+    currentSplitRatio = applySplitRatio(appSettings.splitRatio);
+    viewMode = appSettings.defaultViewMode;
+    $workspace.className = `workspace mode-${viewMode}`;
+    document.querySelectorAll<HTMLButtonElement>('.seg').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === viewMode);
+    });
   }
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
   loadSessionFrames(boot.document);

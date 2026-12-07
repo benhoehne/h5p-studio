@@ -27,6 +27,9 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "evoltas GmbH",
+    "copyright": "Copyright (c) 2026 evoltas GmbH",
+    "license": "MIT",
     "targets": ["app", "dmg"],
     "icon": [
       "icons/32x32.png",

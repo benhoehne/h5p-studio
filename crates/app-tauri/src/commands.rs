@@ -4,7 +4,8 @@ use crate::windows::{
     capture_window_bounds, choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo,
 };
 use h5p_core::{
-    DocumentSummary, LibrarySet, RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
+    DocumentSummary, InstalledLibraryInfo, LibraryCandidate, LibrarySet, RecoverableSession,
+    SavePayload, ServerHandle, WorkspaceManager,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -176,8 +177,10 @@ pub struct BootstrapResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub library_set: Option<LibrarySet>,
+    pub default_view_mode: Option<String>,
     pub editor_width: Option<String>,
     pub editor_language: Option<String>,
+    pub library_import_policy: Option<String>,
     pub split_ratio: Option<f64>,
 }
 
@@ -190,11 +193,21 @@ pub fn update_settings(
     if let Some(ls) = patch.library_set {
         s.library_set = ls;
     }
+    if let Some(mode) = patch.default_view_mode {
+        if matches!(mode.as_str(), "edit" | "preview" | "split") {
+            s.default_view_mode = mode;
+        }
+    }
     if let Some(w) = patch.editor_width {
         s.editor_width = w;
     }
     if let Some(lang) = patch.editor_language {
         s.editor_language = lang;
+    }
+    if let Some(policy) = patch.library_import_policy {
+        if matches!(policy.as_str(), "ask" | "auto" | "never") {
+            s.library_import_policy = policy;
+        }
     }
     if let Some(r) = patch.split_ratio {
         if (0.2..=0.8).contains(&r) {
@@ -767,6 +780,167 @@ pub async fn export_document_dialog(
         }
         other => Err(format!("Unsupported export format: {other}")),
     }
+}
+
+#[tauri::command]
+pub fn check_session_library_updates(
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+) -> Result<Vec<LibraryCandidate>, String> {
+    let session_id = state.session_id_for_window(window.label())?;
+    state
+        .workspace
+        .inspect_session_library_updates(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn confirm_install_libraries(
+    app: AppHandle,
+    window: WebviewWindow,
+    candidates: Vec<LibraryCandidate>,
+) -> Result<bool, String> {
+    let mut lines: Vec<String> = candidates
+        .iter()
+        .take(8)
+        .map(|c| match c.existing_patch_version {
+            Some(old) => format!(
+                "• {} {}.{}.{} (update from {}.{}.{})",
+                c.title,
+                c.major_version,
+                c.minor_version,
+                c.patch_version,
+                c.major_version,
+                c.minor_version,
+                old
+            ),
+            None => format!(
+                "• {} {}.{}.{} (new)",
+                c.title, c.major_version, c.minor_version, c.patch_version
+            ),
+        })
+        .collect();
+    if candidates.len() > 8 {
+        lines.push(format!("• … and {} more", candidates.len() - 8));
+    }
+    let msg = format!(
+        "This H5P file contains {} new or updated {}:\n\n{}\n\nDo you want to install them into your local H5P Studio library store?",
+        candidates.len(),
+        if candidates.len() == 1 { "library" } else { "libraries" },
+        lines.join("\n")
+    );
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(msg)
+        .title("Install / Update Libraries")
+        .kind(MessageDialogKind::Info)
+        .parent(&window)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Install".into(),
+            "Keep in Document Only".into(),
+        ))
+        .show_with_result(move |res| {
+            let _ = tx.send(res);
+        });
+    let res = rx
+        .await
+        .map_err(|_| "Library install dialog closed unexpectedly".to_string())?;
+    let install = matches!(res, MessageDialogResult::Ok | MessageDialogResult::Yes)
+        || matches!(&res, MessageDialogResult::Custom(s) if s == "Install");
+    Ok(install)
+}
+
+#[tauri::command]
+pub async fn install_session_libraries(
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+) -> Result<usize, String> {
+    let session_id = state.session_id_for_window(window.label())?;
+    let workspace = state.workspace.clone();
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        workspace.install_session_embedded_libraries(&session_id)
+    })
+    .await
+    .map_err(|e| format!("Failed to join library install task: {e}"))?
+    .map_err(|e| e.to_string())?;
+    Ok(installed.len())
+}
+
+#[tauri::command]
+pub fn list_installed_libraries(state: State<'_, StudioState>) -> Vec<InstalledLibraryInfo> {
+    state.workspace.list_installed_libraries()
+}
+
+#[tauri::command]
+pub async fn add_libraries_from_dialog(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+) -> Result<Option<usize>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("H5P Package", &["h5p"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx
+        .await
+        .map_err(|_| "Library picker dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Selected file is not a local path: {e}"))?;
+    let workspace = state.workspace.clone();
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        workspace.install_libraries_from_h5p_file(&path)
+    })
+    .await
+    .map_err(|e| format!("Failed to join library import task: {e}"))?
+    .map_err(|e| e.to_string())?;
+    Ok(Some(installed.len()))
+}
+
+#[tauri::command]
+pub async fn delete_installed_library(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+    folder_name: String,
+) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!(
+            "Remove user-installed library \"{folder_name}\" from H5P Studio?\n\nIf a bundled version exists, H5P Studio will fall back to the bundled version."
+        ))
+        .title("Delete Library")
+        .kind(MessageDialogKind::Warning)
+        .parent(&window)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Delete".into(),
+            "Cancel".into(),
+        ))
+        .show_with_result(move |res| {
+            let _ = tx.send(res);
+        });
+    let res = rx
+        .await
+        .map_err(|_| "Delete confirmation closed unexpectedly".to_string())?;
+    let confirmed = matches!(res, MessageDialogResult::Ok | MessageDialogResult::Yes)
+        || matches!(&res, MessageDialogResult::Custom(s) if s == "Delete");
+    if !confirmed {
+        return Ok(false);
+    }
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || workspace.delete_user_library(&folder_name))
+        .await
+        .map_err(|e| format!("Failed to join library delete task: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]

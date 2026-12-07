@@ -13,5 +13,8 @@ pub use error::{H5pError, Result};
 pub use libraries::LibraryStore;
 pub use manifest::{CoreAssetManifest, H5pAssetPaths};
 pub use server::{start_server, ServerHandle};
-pub use session::{DocumentSummary, RecoverableSession, SavePayload, WorkspaceManager};
+pub use session::{
+    DocumentSummary, InstalledLibraryInfo, LibraryCandidate, RecoverableSession, SavePayload,
+    WorkspaceManager,
+};
 pub use types::{H5pJson, LibraryId, LibraryJson, LibrarySet};

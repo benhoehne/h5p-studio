@@ -8,39 +8,30 @@
   </head>
   <body>
     <header class="toolbar">
-      <div class="group">
-        <button id="btn-new" class="btn" title="New H5P (Cmd+N)">New</button>
-        <button id="btn-open" class="btn" title="Open .h5p (Cmd+O)">Open…</button>
-        <button id="btn-save" class="btn primary" title="Save (Cmd+S)">Save</button>
-        <button id="btn-save-as" class="btn" title="Save As (Cmd+Shift+S)">Save As…</button>
-        <button id="btn-export" class="btn" title="Export SCORM 1.2 / HTML (Cmd+E)">Export…</button>
+      <div class="brand-mark" aria-label="H5P Studio by evoltas">
+        <span class="brand-emblem" aria-hidden="true">H5P</span>
+        <span class="brand-title">Studio</span>
       </div>
 
-      <div class="group segmented" role="tablist">
+      <div class="group segmented" role="tablist" aria-label="View mode">
         <button id="mode-edit" class="seg active" data-mode="edit">Editor</button>
         <button id="mode-preview" class="seg" data-mode="preview">Preview</button>
         <button id="mode-split" class="seg" data-mode="split">Split</button>
       </div>
 
       <div class="group">
-        <label class="select-wrap" title="Editor language">
-          <span>Lang</span>
-          <select id="sel-lang">
-            <option value="auto" selected>Auto</option>
-            <option value="en">EN</option>
-            <option value="de">DE</option>
-            <option value="fr">FR</option>
-            <option value="es">ES</option>
-          </select>
-        </label>
         <label class="select-wrap" title="Editor canvas max width">
           <span>Width</span>
           <select id="sel-width">
+            <option value="600px">600px</option>
             <option value="1000px">1000px</option>
             <option value="1240px" selected>1240px</option>
             <option value="100%">Full</option>
           </select>
         </label>
+        <button id="btn-settings" class="btn btn-ghost" title="Settings (Cmd+,)">
+          Settings
+        </button>
       </div>
     </header>
 
@@ -88,7 +79,95 @@
       <span id="status-meta" class="status-meta"></span>
     </footer>
 
-    <dialog id="export-dialog" class="export-dialog">
+    <dialog id="settings-dialog" class="modal-dialog settings-dialog">
+      <div class="modal-shell">
+        <div class="modal-header">
+          <div>
+            <h3>Settings</h3>
+            <p class="modal-subtitle">Defaults and local H5P Core 1.28 libraries</p>
+          </div>
+          <button type="button" id="btn-settings-close" class="btn small">Done</button>
+        </div>
+
+        <div class="modal-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="general">General</button>
+          <button type="button" class="tab-btn" data-tab="libraries">Libraries</button>
+        </div>
+
+        <section id="tab-general" class="tab-panel">
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>Default view mode</strong>
+                <p>Mode used when opening a new H5P Studio window.</p>
+              </div>
+              <select id="set-default-mode">
+                <option value="edit">Editor</option>
+                <option value="preview">Preview</option>
+                <option value="split">Split</option>
+              </select>
+            </label>
+
+            <label class="setting-row">
+              <div>
+                <strong>Default editor width</strong>
+                <p>Maximum canvas width applied to the H5P editor.</p>
+              </div>
+              <select id="set-default-width">
+                <option value="600px">600px</option>
+                <option value="1000px">1000px</option>
+                <option value="1240px">1240px</option>
+                <option value="100%">Full</option>
+              </select>
+            </label>
+
+            <label class="setting-row">
+              <div>
+                <strong>Default language</strong>
+                <p>Language used for the H5P editor and player interface.</p>
+              </div>
+              <select id="set-default-lang">
+                <option value="auto">Auto (System)</option>
+                <option value="en">English (en)</option>
+                <option value="de">Deutsch (de)</option>
+                <option value="fr">Français (fr)</option>
+                <option value="es">Español (es)</option>
+              </select>
+            </label>
+
+            <label class="setting-row">
+              <div>
+                <strong>New or updated libraries in opened .h5p files</strong>
+                <p>What to do when an opened file carries newer or missing libraries.</p>
+              </div>
+              <select id="set-lib-policy">
+                <option value="ask">Ask every time</option>
+                <option value="auto">Install / update automatically</option>
+                <option value="never">Keep in document only</option>
+              </select>
+            </label>
+          </div>
+          <p class="settings-footer-note">H5P Studio · MIT License · evoltas GmbH</p>
+        </section>
+
+        <section id="tab-libraries" class="tab-panel" hidden>
+          <div class="lib-toolbar">
+            <input
+              id="lib-search"
+              type="search"
+              placeholder="Filter libraries by title or machine name…"
+            />
+            <button type="button" id="btn-lib-add" class="btn primary small">
+              Add / Update from .h5p…
+            </button>
+          </div>
+          <div id="lib-summary" class="lib-summary">Loading libraries…</div>
+          <div id="lib-list" class="lib-list"></div>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog id="export-dialog" class="modal-dialog export-dialog">
       <form id="export-form" method="dialog" class="export-form">
         <h3>Export H5P Package</h3>
         <div class="export-grid">

@@ -18,6 +18,31 @@ use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCandidate {
+    pub folder_name: String,
+    pub machine_name: String,
+    pub title: String,
+    pub major_version: u32,
+    pub minor_version: u32,
+    pub patch_version: u32,
+    pub existing_patch_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledLibraryInfo {
+    pub folder_name: String,
+    pub machine_name: String,
+    pub title: String,
+    pub major_version: u32,
+    pub minor_version: u32,
+    pub patch_version: u32,
+    pub runnable: bool,
+    pub is_user_installed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoverableSession {
@@ -243,6 +268,144 @@ impl WorkspaceManager {
         }
 
         Ok((extracted.h5p_json, extracted.content_json, installed_ids))
+    }
+
+    /// Compares a session's embedded libraries against the installed V128 + user store and
+    /// returns every embedded library that is either missing or has a strictly higher patchVersion.
+    pub fn inspect_session_library_updates(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LibraryCandidate>> {
+        let session_arc = self.get_session(session_id)?;
+        let installed = self.libraries().prepared_view(LibrarySet::V128);
+        let embedded = session_arc.read().embedded_libraries.clone();
+
+        let mut candidates = Vec::new();
+        for (id, lib) in embedded {
+            let existing_patch = installed.get(&id).map(|e| e.meta.patch_version);
+            let is_newer = match existing_patch {
+                None => true,
+                Some(old_patch) => lib.meta.patch_version > old_patch,
+            };
+            if is_newer {
+                candidates.push(LibraryCandidate {
+                    folder_name: id.folder_name(),
+                    machine_name: id.machine_name.clone(),
+                    title: lib.meta.title.clone(),
+                    major_version: id.major_version,
+                    minor_version: id.minor_version,
+                    patch_version: lib.meta.patch_version,
+                    existing_patch_version: existing_patch,
+                });
+            }
+        }
+        candidates.sort_by(|a, b| a.folder_name.cmp(&b.folder_name));
+        Ok(candidates)
+    }
+
+    /// Atomically installs all new or higher-patch embedded libraries from an open session into
+    /// `user_libraries_dir` and rescans the library store across all open sessions.
+    pub fn install_session_embedded_libraries(&self, session_id: &str) -> Result<Vec<LibraryId>> {
+        let Some(user_dir) = &self.assets.user_libraries_dir else {
+            return Err(H5pError::InvalidPackage(
+                "User libraries folder is not configured".into(),
+            ));
+        };
+        let session_arc = self.get_session(session_id)?;
+        let embedded_dir = session_arc.read().work_dir.join("embedded_libs");
+        let installed_view = self.libraries().prepared_view(LibrarySet::V128);
+        let installed = install_extracted_libraries(&embedded_dir, user_dir, &installed_view)?;
+        if !installed.is_empty() {
+            self.rescan_libraries()?;
+        }
+        Ok(installed)
+    }
+
+    /// Extracts an `.h5p` archive to a temp staging folder, installs any new or higher-patch
+    /// libraries into `user_libraries_dir`, and rescans the library store.
+    pub fn install_libraries_from_h5p_file(&self, archive_path: &Path) -> Result<Vec<LibraryId>> {
+        let Some(user_dir) = &self.assets.user_libraries_dir else {
+            return Err(H5pError::InvalidPackage(
+                "User libraries folder is not configured".into(),
+            ));
+        };
+        let staging = tempfile::Builder::new()
+            .prefix("h5p-lib-import-")
+            .tempdir()?;
+        let _extracted = extract_h5p_package(archive_path, staging.path())?;
+        let installed_view = self.libraries().prepared_view(LibrarySet::V128);
+        let installed = install_extracted_libraries(
+            &staging.path().join("embedded_libs"),
+            user_dir,
+            &installed_view,
+        )?;
+        if !installed.is_empty() {
+            self.rescan_libraries()?;
+        }
+        Ok(installed)
+    }
+
+    /// Lists all installed libraries in the active V128 + user store.
+    pub fn list_installed_libraries(&self) -> Vec<InstalledLibraryInfo> {
+        let view = self.libraries().prepared_view(LibrarySet::V128);
+        let user_canon = self
+            .assets
+            .user_libraries_dir
+            .as_ref()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()));
+
+        let mut out: Vec<InstalledLibraryInfo> = view
+            .values()
+            .map(|lib| {
+                let lib_canon = lib.dir.canonicalize().unwrap_or_else(|_| lib.dir.clone());
+                let is_user = user_canon
+                    .as_ref()
+                    .is_some_and(|u| lib_canon.starts_with(u));
+                InstalledLibraryInfo {
+                    folder_name: lib.id.folder_name(),
+                    machine_name: lib.id.machine_name.clone(),
+                    title: lib.meta.title.clone(),
+                    major_version: lib.id.major_version,
+                    minor_version: lib.id.minor_version,
+                    patch_version: lib.meta.patch_version,
+                    runnable: lib.meta.runnable,
+                    is_user_installed: is_user,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+                .then_with(|| a.folder_name.cmp(&b.folder_name))
+        });
+        out
+    }
+
+    /// Deletes a user-installed library folder from `user_libraries_dir` and rescans the store.
+    pub fn delete_user_library(&self, folder_name: &str) -> Result<()> {
+        let Some(user_dir) = &self.assets.user_libraries_dir else {
+            return Err(H5pError::InvalidPackage(
+                "User libraries folder is not configured".into(),
+            ));
+        };
+        if folder_name.is_empty()
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+            || folder_name.starts_with('.')
+        {
+            return Err(H5pError::UnsafeArchivePath(PathBuf::from(folder_name)));
+        }
+        let target = user_dir.join(folder_name);
+        if !target.is_dir() {
+            return Err(H5pError::LibraryNotFound(format!(
+                "User-installed library `{folder_name}` not found (bundled libraries cannot be deleted)"
+            )));
+        }
+        fs::remove_dir_all(&target)?;
+        self.rescan_libraries()?;
+        Ok(())
     }
 
     pub fn create_new(&self, library_set: LibrarySet) -> Result<DocumentSummary> {

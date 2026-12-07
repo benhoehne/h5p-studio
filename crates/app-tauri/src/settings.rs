@@ -18,8 +18,10 @@ pub struct WindowBounds {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub library_set: LibrarySet,
+    pub default_view_mode: String,
     pub editor_width: String,
     pub editor_language: String,
+    pub library_import_policy: String,
     pub window_bounds: Option<WindowBounds>,
     pub recent_files: Vec<String>,
     pub split_ratio: f64,
@@ -29,8 +31,10 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             library_set: LibrarySet::V128,
+            default_view_mode: "edit".to_string(),
             editor_width: "1240px".to_string(),
             editor_language: "auto".to_string(),
+            library_import_policy: "ask".to_string(),
             window_bounds: None,
             recent_files: Vec::new(),
             split_ratio: 0.5,
@@ -116,8 +120,10 @@ mod tests {
 
         let original = AppSettings {
             library_set: LibrarySet::Classic,
+            default_view_mode: "split".into(),
             editor_width: "1000px".into(),
             editor_language: "de".into(),
+            library_import_policy: "auto".into(),
             window_bounds: Some(WindowBounds {
                 width: 1280.0,
                 height: 820.0,

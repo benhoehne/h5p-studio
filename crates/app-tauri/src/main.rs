@@ -259,6 +259,12 @@ fn main() {
             commands::update_settings,
             commands::open_external_url,
             commands::export_document_dialog,
+            commands::check_session_library_updates,
+            commands::confirm_install_libraries,
+            commands::install_session_libraries,
+            commands::list_installed_libraries,
+            commands::add_libraries_from_dialog,
+            commands::delete_installed_library,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");
