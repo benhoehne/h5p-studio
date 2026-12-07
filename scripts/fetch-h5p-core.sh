@@ -23,7 +23,11 @@ trap 'rm -rf "$tmp"' EXIT
 
 fetch() { # <repository> <ref> <name>
   curl -fsSL "https://github.com/h5p/$1/archive/$2.zip" -o "$tmp/$3.zip"
-  unzip -q "$tmp/$3.zip" -d "$tmp/$3"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$tmp/$3.zip" -d "$tmp/$3"
+  else
+    python3 -m zipfile -e "$tmp/$3.zip" "$tmp/$3"
+  fi
   mv "$tmp/$3"/*/ "$tmp/$3-src"
 }
 

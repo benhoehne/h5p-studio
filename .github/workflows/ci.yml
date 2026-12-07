@@ -57,7 +57,7 @@ jobs:
 
       - name: Create placeholder H5P asset directories for Tauri build script
         shell: bash
-        run: mkdir -p assets/h5p/core assets/h5p/editor assets/h5p/libraries-v128
+        run: mkdir -p assets/h5p/core assets/h5p/editor
 
       - name: Check Rust formatting
         if: runner.os == 'Linux'

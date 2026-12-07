@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "h5p-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "bytes",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "h5p-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "h5p-core",
@@ -1575,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "h5p-studio-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "h5p-core",
  "h5p-export",

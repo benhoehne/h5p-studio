@@ -164,6 +164,7 @@ pub struct WorkspaceManager {
     sessions: RwLock<HashMap<Uuid, Arc<RwLock<DocumentSession>>>>,
     hub_config: RwLock<HubConfig>,
     hub_cache: RwLock<Vec<HubContentType>>,
+    hub_sync_lock: AsyncMutex<()>,
 }
 
 impl WorkspaceManager {
@@ -182,6 +183,7 @@ impl WorkspaceManager {
             sessions: RwLock::new(HashMap::new()),
             hub_config: RwLock::new(HubConfig::default()),
             hub_cache: RwLock::new(Vec::new()),
+            hub_sync_lock: AsyncMutex::new(()),
         })
     }
 
@@ -201,6 +203,7 @@ impl WorkspaceManager {
             sessions: RwLock::new(HashMap::new()),
             hub_config: RwLock::new(HubConfig::default()),
             hub_cache: RwLock::new(Vec::new()),
+            hub_sync_lock: AsyncMutex::new(()),
         })
     }
 
@@ -239,6 +242,7 @@ impl WorkspaceManager {
     /// Fetches the content-type catalog from the configured Hub (official or Catharsis) and caches it.
     /// Returns `(site_uuid, count)`. In offline mode (`base_url == None`), clears cache and returns 0.
     pub async fn refresh_hub_registry(&self) -> Result<(String, usize)> {
+        let _guard = self.hub_sync_lock.lock().await;
         let cfg = self.hub_config();
         let Some(base_url) = cfg.base_url else {
             self.hub_cache.write().clear();
@@ -249,6 +253,33 @@ impl WorkspaceManager {
         self.hub_config.write().site_uuid = resolved_uuid.clone();
         *self.hub_cache.write() = items;
         Ok((resolved_uuid, count))
+    }
+
+    /// Loads the Hub catalog on demand if a Hub URL is configured and the cache is currently empty.
+    /// Coalesces concurrent callers via `hub_sync_lock` and ignores network errors so offline
+    /// startup continues cleanly.
+    pub async fn ensure_hub_registry_loaded(&self) {
+        if self.hub_config().base_url.is_none() || !self.hub_cache.read().is_empty() {
+            return;
+        }
+        let _guard = self.hub_sync_lock.lock().await;
+        if !self.hub_cache.read().is_empty() {
+            return;
+        }
+        let cfg = self.hub_config();
+        let Some(base_url) = cfg.base_url else {
+            return;
+        };
+        match fetch_hub_registry(&base_url, &cfg.site_uuid).await {
+            Ok((resolved_uuid, items)) => {
+                tracing::info!(count = items.len(), hub = %base_url, "Loaded Content Type Hub catalog on first request");
+                self.hub_config.write().site_uuid = resolved_uuid;
+                *self.hub_cache.write() = items;
+            }
+            Err(e) => {
+                tracing::info!(hub = %base_url, "Content Type Hub unavailable on first request (offline fallback): {e}");
+            }
+        }
     }
 
     /// Downloads a content type `.h5p` package from the configured Hub (official or Catharsis)

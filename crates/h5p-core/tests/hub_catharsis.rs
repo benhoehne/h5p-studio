@@ -190,3 +190,70 @@ async fn catharsis_hub_registry_merge_and_live_install_with_redirect() {
     assert_eq!(after["isUpToDate"], true);
     assert_eq!(after["canInstall"], false);
 }
+
+#[tokio::test]
+async fn zero_bundled_libraries_workspace_auto_fetches_hub_on_first_cache_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let assets_root = tmp.path().join("assets");
+    std::fs::create_dir_all(assets_root.join("core/js")).unwrap();
+    std::fs::create_dir_all(assets_root.join("editor/scripts")).unwrap();
+    std::fs::write(assets_root.join("core/js/h5p.js"), "// core").unwrap();
+    std::fs::write(assets_root.join("editor/scripts/h5peditor.js"), "// editor").unwrap();
+    let user_dir = tmp.path().join("user_libs");
+
+    // Discover succeeds with NO libraries/ or libraries-v128/ directory at all.
+    let paths = H5pAssetPaths::discover(std::slice::from_ref(&assets_root), Some(user_dir.clone()))
+        .expect("discover must succeed with core/ and editor/ only");
+    assert!(paths.v128_libraries_dir.is_none());
+
+    let ws = Arc::new(
+        WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap(),
+    );
+    assert_eq!(ws.libraries().count(LibrarySet::V128), 0);
+
+    let mock = Router::new()
+        .route(
+            "/sites",
+            post(|| async { Json(json!({ "uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" })) }),
+        )
+        .route(
+            "/content-types",
+            post(|| async {
+                Json(json!({ "contentTypes": [{
+                    "id": "H5P.FirstLoadExample",
+                    "version": { "major": 1, "minor": 2, "patch": 0 },
+                    "coreApiVersionNeeded": { "major": 1, "minor": 28 },
+                    "title": "First Load Example"
+                }]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    // Configure Hub URL without manually calling refresh_hub_registry().
+    ws.set_hub_config(Some(&format!("http://{addr}")), None)
+        .unwrap();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let srv = start_server(ws.clone()).await.unwrap();
+
+    // First GET ?action=content-type-cache auto-fetches from the Hub!
+    let cache: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{}/h5p/ajax/{}?action=content-type-cache",
+            srv.base_url, doc.session_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let libs = cache["libraries"].as_array().unwrap();
+    assert_eq!(libs.len(), 1);
+    assert_eq!(libs[0]["machineName"], "H5P.FirstLoadExample");
+    assert_eq!(libs[0]["installed"], false);
+    assert_eq!(libs[0]["canInstall"], true);
+}

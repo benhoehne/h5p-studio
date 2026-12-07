@@ -189,6 +189,7 @@ async fn handle_content_type_cache(
     session_id: String,
     view: Arc<HashMap<LibraryId, InstalledLibrary>>,
 ) -> Response {
+    state.workspace.ensure_hub_registry_loaded().await;
     let body = tokio::task::spawn_blocking(move || {
         build_content_type_cache_json(&state, &session_id, &view)
     })

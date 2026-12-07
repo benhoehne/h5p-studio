@@ -14,11 +14,6 @@ on:
 permissions:
   contents: write
 
-env:
-  ASSETS_RELEASE_TAG: assets-v128
-  ASSETS_ARCHIVE_NAME: h5p-assets-v128.tar.gz
-  ASSETS_SHA256: f8aeef165cc121eff1d7b87a45c2a35fe8a0226239d926a4ec8b1027c41b158c
-
 jobs:
   build:
     name: Build (${{ matrix.platform }})
@@ -52,27 +47,15 @@ jobs:
             libxdo-dev \
             libssl-dev \
             libxml2-utils \
-            file
+            file \
+            unzip
 
-      - name: Download and verify H5P Core 1.28 assets
+      - name: Fetch official H5P Core 1.28 & Editor 1.28
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release download "${ASSETS_RELEASE_TAG}" --pattern "${ASSETS_ARCHIVE_NAME}" --dir /tmp --clobber
-          if command -v sha256sum >/dev/null 2>&1; then
-            ACTUAL=$(sha256sum "/tmp/${ASSETS_ARCHIVE_NAME}" | awk '{print $1}')
-          else
-            ACTUAL=$(shasum -a 256 "/tmp/${ASSETS_ARCHIVE_NAME}" | awk '{print $1}')
-          fi
-          if [ "${ACTUAL}" != "${ASSETS_SHA256}" ]; then
-            echo "Checksum mismatch for ${ASSETS_ARCHIVE_NAME}: expected ${ASSETS_SHA256}, got ${ACTUAL}" >&2
-            exit 1
-          fi
-          tar -xzf "/tmp/${ASSETS_ARCHIVE_NAME}"
-          rm -f "/tmp/${ASSETS_ARCHIVE_NAME}"
-          test -d assets/h5p/core && test -d assets/h5p/editor && test -d assets/h5p/libraries-v128
+          ./scripts/fetch-h5p-core.sh
+          test -f assets/h5p/core/js/h5p.js && test -f assets/h5p/editor/scripts/h5peditor.js
 
       - name: Install Rust 1.87.0
         shell: bash
@@ -155,7 +138,11 @@ jobs:
           NOTES=$(cat <<'EOF'
           ## H5P Studio
 
-          Self-contained offline desktop editor, live player, and native SCORM 1.2 / Standalone HTML exporter for **H5P Core 1.28**, by **evoltas GmbH** (MIT License).
+          Lightweight desktop editor, live player, and native SCORM 1.2 / Standalone HTML exporter for **H5P Core 1.28**, by **evoltas GmbH** (MIT License).
+
+          ### Highlights
+          - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — content type libraries are **not** bundled and are loaded directly from the official H5P Content Type Hub (`https://api.h5p.org/v1`) on first launch (with one-click installation into your local library store).
+          - Supports custom Content Type Hubs such as **[Catharsis](https://github.com/otacke/catharsis)** or pure **Offline** mode in **Settings → Libraries**.
 
           ### Installers
           - **macOS (Apple Silicon):** `.dmg` *(unsigned ad-hoc build — right-click → Open or `xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"` on first launch)*

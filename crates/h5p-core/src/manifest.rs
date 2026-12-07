@@ -71,7 +71,6 @@ impl H5pAssetPaths {
             let v128_candidate = root.join("libraries-v128");
             if core_dir.join("js/h5p.js").is_file()
                 && editor_dir.join("scripts/h5peditor.js").is_file()
-                && (classic_libraries_dir.is_dir() || v128_candidate.is_dir())
             {
                 let v128_libraries_dir = v128_candidate.is_dir().then_some(v128_candidate);
                 return Ok(Self {
@@ -87,8 +86,7 @@ impl H5pAssetPaths {
         }
 
         Err(H5pError::AssetsNotFound(
-            "Could not find H5P assets (core/, editor/, libraries-v128/). Set H5P_STUDIO_ASSETS_DIR."
-                .into(),
+            "Could not find H5P assets (core/, editor/). Set H5P_STUDIO_ASSETS_DIR.".into(),
         ))
     }
 }
