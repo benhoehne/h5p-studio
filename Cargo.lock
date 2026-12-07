@@ -1514,6 +1514,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "h5p-export"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "h5p-core",
+ "mime_guess",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
 name = "h5p-studio-app"
 version = "0.1.0"
 dependencies = [

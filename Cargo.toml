@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/h5p-core",
+  "crates/h5p-export",
   "crates/app-tauri",
 ]
 resolver = "2"
@@ -15,6 +16,7 @@ authors = ["Benjamin Höhne"]
 [workspace.dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 bytes = "1"
 imagesize = "0.13"
 mime_guess = "2"

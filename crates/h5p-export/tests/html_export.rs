@@ -1,0 +1,149 @@
+use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, SavePayload, WorkspaceManager};
+use h5p_export::brand::{brand_css, brand_variables, contrast_ratio, parse_hex_color};
+use h5p_export::css::process_stylesheet;
+use h5p_export::{export_session_html, ExportOptions};
+use serde_json::json;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+
+fn synthetic_workspace() -> (tempfile::TempDir, WorkspaceManager) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../h5p-core/tests/data");
+    let manifest = CoreAssetManifest::embedded_v128().unwrap();
+
+    let core_dir = tmp.path().join("core");
+    for rel in &manifest.player_core_scripts {
+        let p = core_dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, format!("/* stub {rel} */")).unwrap();
+    }
+    for rel in &manifest.core_styles {
+        let p = core_dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let body = if rel.ends_with("h5p-theme.css") {
+            ".h5p-theme { & .nested { color: red; } }\n.h5p-theme-button { border-radius: 4px; }"
+        } else {
+            "/* stub css */"
+        };
+        fs::write(&p, body).unwrap();
+    }
+
+    let paths = H5pAssetPaths {
+        core_dir,
+        editor_dir: root.join("editor"),
+        classic_libraries_dir: root.join("libraries"),
+        v128_libraries_dir: Some(root.join("libraries-v128")),
+        user_libraries_dir: None,
+    };
+    let ws = WorkspaceManager::new(paths, manifest).unwrap();
+    (tmp, ws)
+}
+
+#[test]
+fn css_bundler_preserves_css_nesting_and_inlines_relative_urls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("styles")).unwrap();
+    fs::create_dir_all(root.join("fonts")).unwrap();
+    fs::write(root.join("fonts/test.woff2"), b"WOFF2BYTES").unwrap();
+
+    let nested_css = r#"
+@font-face {
+  font-family: 'TestFont';
+  src: url('../fonts/test.woff2?v=1.28') format('woff2');
+}
+.h5p-components {
+  & .nested-child {
+    color: var(--h5p-theme-main-cta-base);
+  }
+}
+.h5p-theme-button {
+  border-radius: 6px;
+}
+"#;
+    let mut used = HashSet::new();
+    let out = process_stylesheet(root, "styles/main.css", nested_css, &mut used);
+
+    assert!(out.contains("data:font/woff2;base64,"));
+    assert!(out.contains("& .nested-child"));
+    assert!(out.contains(".h5p-theme-button"));
+    assert!(out.contains("border-radius: 6px;"));
+    assert!(used.contains("fonts/test.woff2"));
+}
+
+#[test]
+fn brand_css_enforces_wcag_contrast_and_rejects_invalid_inputs() {
+    let white = [255.0, 255.0, 255.0];
+    for hex in ["#0d7f86", "#ff0000", "#ffff00", "#112233", "#abc"] {
+        let vars = brand_variables(hex).unwrap();
+        let map: std::collections::HashMap<_, _> = vars.into_iter().collect();
+        let base = parse_hex_color(map["main-cta-base"].as_str()).unwrap();
+        let on_base = parse_hex_color(map["contrast-cta"].as_str()).unwrap();
+        let on_white = parse_hex_color(map["contrast-cta-white"].as_str()).unwrap();
+        assert!(
+            contrast_ratio(base, on_base) >= 4.5,
+            "contrast on base for {hex} must be >= 4.5"
+        );
+        assert!(
+            contrast_ratio(on_white, white) >= 4.5,
+            "contrast on white for {hex} must be >= 4.5"
+        );
+    }
+
+    assert!(brand_css(Some("not-a-color"), None).is_err());
+    assert!(brand_css(None, Some("Arial; }</style><script>")).is_err());
+
+    let css = brand_css(Some("#0d7f86"), Some("inherit"))
+        .unwrap()
+        .unwrap();
+    assert!(css.contains("--h5p-theme-main-cta-base: #0d7f86;"));
+    assert!(css.contains("--h5p-theme-font-name: inherit;"));
+}
+
+#[test]
+fn export_session_html_produces_standalone_index_and_prefixed_media() {
+    let (_guard, ws) = synthetic_workspace();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+
+    // Put a synthetic media file inside the session's content/images/
+    let content_dir = ws
+        .get_session(&doc.session_id)
+        .unwrap()
+        .read()
+        .content_dir();
+    fs::create_dir_all(content_dir.join("images")).unwrap();
+    fs::write(content_dir.join("images/photo.png"), b"PNGDATA").unwrap();
+
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "Test.Main 1.1".into(),
+            params: json!({
+                "text": "Hello Standalone HTML",
+                "image": { "path": "images/photo.png" }
+            }),
+            metadata: json!({ "title": "Export Test", "defaultLanguage": "de" }),
+        },
+    )
+    .unwrap();
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let opts = ExportOptions {
+        language: "de".into(),
+        brand_color: Some("#0d7f86".into()),
+        brand_font: Some("inherit".into()),
+        ..ExportOptions::default()
+    };
+    let summary = export_session_html(&ws, &doc.session_id, out_dir.path(), &opts).unwrap();
+    assert_eq!(summary.media_files_count, 1);
+    assert!(out_dir.path().join("index.html").is_file());
+    assert!(out_dir.path().join("index/images/photo.png").is_file());
+
+    let html = fs::read_to_string(out_dir.path().join("index.html")).unwrap();
+    assert!(html.contains("H5PIntegration ="));
+    assert!(html.contains("index/images/photo.png"));
+    assert!(html.contains("--h5p-theme-main-cta-base: #0d7f86;"));
+    assert!(html.contains("Test.Main 1.1"));
+    assert!(html.contains(".h5p-theme-button { border-radius: 4px; }"));
+}
