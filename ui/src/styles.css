@@ -258,7 +258,6 @@ h4 {
 
 .pane iframe {
   width: 100%;
-  max-width: var(--canvas-max-width, 1240px);
   margin: 0 auto;
   height: 100%;
   border: none;
@@ -267,7 +266,15 @@ h4 {
   transition: max-width 0.14s ease;
 }
 
-.workspace.canvas-full .pane iframe {
+.pane-editor iframe {
+  max-width: 1000px;
+}
+
+.pane-preview iframe {
+  max-width: var(--canvas-max-width, 1240px);
+}
+
+.workspace.canvas-full .pane-preview iframe {
   max-width: 100%;
   box-shadow: none;
 }

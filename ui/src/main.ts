@@ -311,7 +311,6 @@ function applyCanvasWidth(width: string) {
   const val = width || '1240px';
   $workspace.style.setProperty('--canvas-max-width', val);
   $workspace.classList.toggle('canvas-full', val === '100%');
-  $frameEditor.contentWindow?.postMessage({ type: 'h5p-set-width', width: '100%' }, '*');
   $framePreview.contentWindow?.postMessage({ type: 'h5p-set-width', width: '100%' }, '*');
 }
 
@@ -801,7 +800,7 @@ async function init() {
     $selWidth.value = width;
     applyCanvasWidth(width);
     void invoke('update_settings', { patch: { editorWidth: width } });
-    setStatus(`Default editor width set to ${width === '100%' ? 'Full' : width}`, 'ok');
+    setStatus(`Default preview width set to ${width === '100%' ? 'Full' : width}`, 'ok');
   });
 
   $setDefaultLang.addEventListener('change', () => {
