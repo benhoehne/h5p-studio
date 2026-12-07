@@ -1,10 +1,10 @@
 # H5P Studio — Implementation Progress
 
-- **Active Phase:** Phase 3 — Native SCORM 1.2 + Standalone HTML Exporter (`WP-30` Design Complete — awaiting owner sign-off)
-- **Active Work Package:** `WP-30` — Exporter design (`docs/exporter-design.md`) — **COMPLETED**
-- **Branch:** `main` (all completed work packages merged and pushed)
-- **Target Scope:** `WP-24f`, `WP-40` (`.app` + `.dmg`), and `WP-30` (`docs/exporter-design.md`) complete. Ready for owner's `.dmg` manual QA and `WP-30` design sign-off before implementing `WP-31`–`WP-34`.
-- **Current Point in Implementation:** `docs/exporter-design.md` written from read-only analysis + reference `--core 1.28` run of `h5p-export-cli` across all 4 fixtures. Waiting on owner review of `docs/exporter-design.md` and `.dmg` QA results.
+- **Active Phase:** Phase 3 (`WP-30`–`WP-34`) & Phase 4 Bundling (`WP-40`) — **COMPLETED**
+- **Active Work Package:** `WP-34` — Golden fixture comparison suite & native Rust batch CLI — **COMPLETED**
+- **Branch:** `main` (all Phase 0.1, Phase 0.5 automated, Phase 1, Phase 2, Phase 3, and `WP-40` branches merged and pushed)
+- **Target Scope:** Core engine (`h5p-core`), desktop shell (`app-tauri`), native Rust exporter + CLI (`h5p-export`), and self-contained v128-only macOS `.app`/`.dmg` complete. Remaining optional roadmap items: `WP-41` (Apple Developer ID signing/notarization) and `WP-42` (Windows/Linux CI).
+- **Current Point in Implementation:** All 52 offline workspace tests + all real-asset/golden-export tests (`integration_v128`, `media_pruning`, `h5p-export::real_fixtures`) pass with zero warnings; fresh `.dmg` rebuilt with native SCORM 1.2 + Standalone HTML export.
 
 ---
 
@@ -44,9 +44,12 @@
   - [x] **WP-22** Multi-window document model (`D14`, `D18`) — *completed, merged & pushed*
   - [x] **WP-23** Crash recovery — *completed, merged & pushed*
   - [x] **WP-24** Settings persistence and macOS polish (`24a`–`24f` + v128-only UI) — *completed, merged & pushed*
-- [ ] **Phase 3 — Core 1.28-Safe Exporter & CLI**
-  - [x] **WP-30** Exporter design (`docs/exporter-design.md`) — *completed, merged & pushed (awaiting owner sign-off)*
-  - [ ] **WP-31–WP-34** HTML/SCORM export, export dialog, golden suite/CLI *(pending `WP-30` review)*
+- [x] **Phase 3 — Core 1.28-Safe Exporter & CLI (`crates/h5p-export`)**
+  - [x] **WP-30** Exporter design (`docs/exporter-design.md`) — *completed, approved, merged & pushed*
+  - [x] **WP-31** Core HTML bundler, nesting-safe CSS inliner & WCAG brand CSS — *completed, merged & pushed*
+  - [x] **WP-32** SCORM 1.2 packager, XSD-valid `imsmanifest.xml`, & clean-room SCORM 1.2 adaptor — *completed, merged & pushed*
+  - [x] **WP-33** Desktop Export dialog & `File > Export` integration — *completed, merged & pushed*
+  - [x] **WP-34** Golden fixture export suite (4 real fixtures + `xmllint` XSD) & native `h5p-export` CLI — *completed, merged & pushed*
 - [ ] **Phase 4 — Standalone Packaging & Cross-Platform Expansion**
   - [x] **WP-40** Self-contained `H5P Studio.app` + `.dmg` bundling — *completed, merged & pushed*
   - [ ] **WP-41–WP-42** Signing/notarization, cross-platform CI
@@ -490,6 +493,12 @@
   - **Multi-window event scoping fix (`WP-22`):** Replaced global `listen(...)` in `ui/src/main.ts` with `getCurrentWindow().listen(...)` (Tauri's `match_any_or_filter` delivers `emit_to` events to every `EventTarget::Any` listener) and replaced the remaining `window.emit("close-requested")` / `win.emit("close-requested")` calls in `crates/app-tauri/src/{main.rs,commands.rs}` with `emit_to(...)`. Verified zero global `.emit(` calls remain in `crates/app-tauri/src`.
   - **External links in Preview (`WP-05`):** Intercepted external `http://`/`https://` link clicks in `crates/h5p-core/src/server/render.rs`, forwarded via `postMessage({ type: 'h5p-open-external', url })` to `ui/src/main.ts`, and added validated `open_external_url` command in `crates/app-tauri/src/commands.rs` opening macOS default browser via `/usr/bin/open` (plus unit test `external_url_validation_allows_only_http_and_https`).
   - Rebuilt `H5P Studio.app` (41.61 MiB) + `H5P Studio_0.1.0_aarch64.dmg` (14.10 MiB); all 46 offline workspace tests + clippy `-D warnings` pass.
+  - Committed and pushed (`e59631f`).
+- **WP-31–WP-34 (Phase 3 Native Rust Exporter — Completed!):**
+  - **WP-31 (`2546c86`):** Added `crates/h5p-export` with nesting-safe CSS bundler (`css.rs` resolving `@import` + inlining relative `url(...)` to base64 `data:` URIs without dropping Core 1.28 CSS nesting), WCAG-contrast-checked brand CSS generator (`brand.rs`), script & `furtherH5PInlineResources` bundler (`bundle.rs` + clean-room `load_file_overrides.js`), and `export_html_external` (`HTML/index.html` + `HTML/index/<media>`).
+  - **WP-32 (`3f2a01a`):** Vendored MIT `SCORM_API_wrapper.js` + 4 SCORM 1.2 `.xsd` schemas, authored clean-room SCORM 1.2-only `h5p-adaptor.js`, implemented schema-valid `imsmanifest.xml`/`metadata.xml` generator + atomic `export_scorm12` ZIP writer (`scorm.rs`), verified with live `xmllint` XSD validation and Node.js mock LMS runtime tests.
+  - **WP-33 (`dda9c4b`):** Integrated `File > Export to SCORM 1.2…` (`Cmd+E`), `File > Export to Standalone HTML…` (`Cmd+Shift+E`), toolbar **Export…** button, modal Export dialog (`ui/`), and async `export_document_dialog` Tauri command (`crates/app-tauri`).
+  - **WP-34:** Added `crates/h5p-export/src/main.rs` native batch CLI (`h5p-export`) and `crates/h5p-export/tests/real_fixtures.rs` exporting all 4 real fixtures to both HTML and XSD-validated SCORM 1.2 ZIPs in 3.76 s total (`TEST_M01_FillBlanks`, `TEST_M01_Guess_1`, `TEST_M01_Quiz`, `TEST_M01_SlideDeck`), 52 offline workspace tests passing with zero warnings; rebuilt `.app` + `.dmg`.
 
 ---
 
