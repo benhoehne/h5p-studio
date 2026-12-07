@@ -62,6 +62,20 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
+    let file_export_scorm = MenuItem::with_id(
+        app,
+        "file_export_scorm",
+        "Export to SCORM 1.2…",
+        true,
+        Some("CmdOrCtrl+E"),
+    )?;
+    let file_export_html = MenuItem::with_id(
+        app,
+        "file_export_html",
+        "Export to Standalone HTML…",
+        true,
+        Some("CmdOrCtrl+Shift+E"),
+    )?;
     let file_menu = Submenu::with_items(
         app,
         "File",
@@ -73,6 +87,9 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
             &PredefinedMenuItem::separator(app)?,
             &file_save,
             &file_save_as,
+            &PredefinedMenuItem::separator(app)?,
+            &file_export_scorm,
+            &file_export_html,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, None)?,
         ],

@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 h5p-core = { path = "../h5p-core" }
+h5p-export = { path = "../h5p-export" }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

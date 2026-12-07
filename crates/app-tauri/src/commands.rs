@@ -663,6 +663,112 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn sanitize_export_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .trim_end_matches(".h5p")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "h5p-export".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+pub async fn export_document_dialog(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, StudioState>,
+    format: String,
+    payload: SavePayload,
+    options: h5p_export::ExportOptions,
+    suggested_name: Option<String>,
+) -> Result<Option<h5p_export::ExportSummary>, String> {
+    let session_id = state.session_id_for_window(window.label())?;
+    let stem = sanitize_export_stem(suggested_name.as_deref().unwrap_or("h5p-export"));
+
+    // Sync latest editor params and promote any #tmp uploads before exporting
+    let ws_sync = state.workspace.clone();
+    let sid_sync = session_id.clone();
+    tauri::async_runtime::spawn_blocking(move || ws_sync.apply_editor_state(&sid_sync, payload))
+        .await
+        .map_err(|e| format!("Failed to join pre-export sync task: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    match format.as_str() {
+        "scorm" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .add_filter("SCORM 1.2 Package", &["zip"])
+                .set_file_name(format!("{stem}.zip"))
+                .save_file(move |picked| {
+                    let _ = tx.send(picked);
+                });
+            let picked = rx
+                .await
+                .map_err(|_| "Export dialog closed unexpectedly".to_string())?;
+            let Some(file_path) = picked else {
+                return Ok(None);
+            };
+            let mut path = file_path
+                .into_path()
+                .map_err(|e| format!("Selected export target is not a local path: {e}"))?;
+            if path.extension().is_none() {
+                path.set_extension("zip");
+            }
+            let ws = state.workspace.clone();
+            let summary = tauri::async_runtime::spawn_blocking(move || {
+                h5p_export::export_session_scorm12(&ws, &session_id, &path, &options)
+            })
+            .await
+            .map_err(|e| format!("Failed to join SCORM export task: {e}"))?
+            .map_err(|e| e.to_string())?;
+            Ok(Some(summary))
+        }
+        "html" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("Choose Destination Folder for Standalone HTML Export")
+                .pick_folder(move |picked| {
+                    let _ = tx.send(picked);
+                });
+            let picked = rx
+                .await
+                .map_err(|_| "Export dialog closed unexpectedly".to_string())?;
+            let Some(folder_path) = picked else {
+                return Ok(None);
+            };
+            let parent_dir = folder_path
+                .into_path()
+                .map_err(|e| format!("Selected folder is not a local path: {e}"))?;
+            let out_dir = parent_dir.join(&stem);
+            let ws = state.workspace.clone();
+            let summary = tauri::async_runtime::spawn_blocking(move || {
+                h5p_export::export_session_html(&ws, &session_id, &out_dir, &options)
+            })
+            .await
+            .map_err(|e| format!("Failed to join HTML export task: {e}"))?
+            .map_err(|e| e.to_string())?;
+            Ok(Some(summary))
+        }
+        other => Err(format!("Unsupported export format: {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

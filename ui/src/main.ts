@@ -519,11 +519,111 @@ window.addEventListener('message', (ev) => {
   }
 });
 
+interface ExportSummary {
+  outputPath: string;
+  mediaFilesCount: number;
+  htmlBytes: number;
+}
+
+const $exportDialog = document.getElementById('export-dialog') as HTMLDialogElement;
+const $exportForm = document.getElementById('export-form') as HTMLFormElement;
+const $expFormat = document.getElementById('exp-format') as HTMLSelectElement;
+const $expMasteryWrap = document.getElementById('exp-mastery-wrap') as HTMLElement;
+const $expMastery = document.getElementById('exp-mastery') as HTMLInputElement;
+const $expLang = document.getElementById('exp-lang') as HTMLSelectElement;
+const $expMaxWidth = document.getElementById('exp-maxwidth') as HTMLInputElement;
+const $expMarginX = document.getElementById('exp-marginx') as HTMLInputElement;
+const $expMarginY = document.getElementById('exp-marginy') as HTMLInputElement;
+const $expUseBrand = document.getElementById('exp-use-brand') as HTMLInputElement;
+const $expBrandColor = document.getElementById('exp-brand-color') as HTMLInputElement;
+const $expBrandFont = document.getElementById('exp-brand-font') as HTMLInputElement;
+const $expShowRights = document.getElementById('exp-show-rights') as HTMLInputElement;
+const $expEmbedWrap = document.getElementById('exp-embed-wrap') as HTMLElement;
+const $expShowEmbed = document.getElementById('exp-show-embed') as HTMLInputElement;
+const $expExtraCss = document.getElementById('exp-extra-css') as HTMLTextAreaElement;
+
+function syncExportDialogFields() {
+  const isScorm = $expFormat.value === 'scorm';
+  $expMasteryWrap.style.display = isScorm ? '' : 'none';
+  $expEmbedWrap.style.display = isScorm ? 'none' : '';
+  $expBrandColor.disabled = !$expUseBrand.checked;
+}
+
+function openExportDialog(defaultFormat: 'scorm' | 'html') {
+  if (!currentDoc) return;
+  $expFormat.value = defaultFormat;
+  const uiLang = ($selLang.value === 'auto' ? (navigator.language || 'en').slice(0, 2) : $selLang.value).toLowerCase();
+  if (['en', 'de', 'fr', 'es'].includes(uiLang)) {
+    $expLang.value = uiLang;
+  }
+  syncExportDialogFields();
+  if (!$exportDialog.open) {
+    $exportDialog.showModal();
+  }
+}
+
+async function runExportFromDialog() {
+  if (!currentDoc) return;
+  const format = $expFormat.value as 'scorm' | 'html';
+  const mastery = Math.max(0, Math.min(100, parseInt($expMastery.value, 10) || 0));
+  const maxWidth = parseInt($expMaxWidth.value, 10);
+  const marginX = Math.max(0, parseInt($expMarginX.value, 10) || 0);
+  const marginY = Math.max(0, parseInt($expMarginY.value, 10) || 0);
+  const brandColor = $expUseBrand.checked ? $expBrandColor.value : null;
+  const brandFont = $expBrandFont.value.trim() || null;
+  const extraCss = $expExtraCss.value.trim() || null;
+
+  try {
+    setStatus(format === 'scorm' ? 'Exporting SCORM 1.2…' : 'Exporting Standalone HTML…');
+    const payload = await requestEditorContent(true);
+    const title =
+      (payload.metadata as { title?: string } | null)?.title || currentDoc.title || 'h5p-export';
+    const t0 = performance.now();
+    const summary = await invoke<ExportSummary | null>('export_document_dialog', {
+      format,
+      payload,
+      suggestedName: title,
+      options: {
+        masteryScore: mastery,
+        maxWidth: Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : 1200,
+        restrictWidthAndCenter: true,
+        marginX,
+        marginY,
+        language: $expLang.value || 'en',
+        extraCss,
+        brandColor,
+        brandFont,
+        showRights: $expShowRights.checked,
+        showEmbed: $expShowEmbed.checked,
+      },
+    });
+    if (summary) {
+      setStatus(
+        `Exported ${format.toUpperCase()} in ${Math.round(performance.now() - t0)} ms → ${summary.outputPath}`,
+        'ok'
+      );
+    } else {
+      setStatus('Export canceled');
+    }
+  } catch (err) {
+    setStatus(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+  }
+}
+
 async function init() {
   document.getElementById('btn-new')?.addEventListener('click', () => void doNew());
   document.getElementById('btn-open')?.addEventListener('click', () => void doOpenDialog());
   document.getElementById('btn-save')?.addEventListener('click', () => void doSave(false));
   document.getElementById('btn-save-as')?.addEventListener('click', () => void doSave(true));
+  document.getElementById('btn-export')?.addEventListener('click', () => openExportDialog('scorm'));
+  $expFormat.addEventListener('change', syncExportDialogFields);
+  $expUseBrand.addEventListener('change', syncExportDialogFields);
+  document.getElementById('btn-export-cancel')?.addEventListener('click', () => $exportDialog.close());
+  $exportForm.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    $exportDialog.close();
+    void runExportFromDialog();
+  });
   document
     .getElementById('btn-refresh-preview')
     ?.addEventListener('click', () => void syncAndRefreshPreview());
@@ -606,6 +706,8 @@ async function init() {
     switch (event.payload) {
       case 'file_save': void doSave(false); break;
       case 'file_save_as': void doSave(true); break;
+      case 'file_export_scorm': openExportDialog('scorm'); break;
+      case 'file_export_html': openExportDialog('html'); break;
       case 'view_edit': void setViewMode('edit'); break;
       case 'view_preview': void setViewMode('preview'); break;
       case 'view_split': void setViewMode('split'); break;

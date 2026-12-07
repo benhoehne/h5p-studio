@@ -1535,6 +1535,7 @@ name = "h5p-studio-app"
 version = "0.1.0"
 dependencies = [
  "h5p-core",
+ "h5p-export",
  "serde",
  "serde_json",
  "tauri",

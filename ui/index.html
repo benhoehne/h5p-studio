@@ -13,6 +13,7 @@
         <button id="btn-open" class="btn" title="Open .h5p (Cmd+O)">Open…</button>
         <button id="btn-save" class="btn primary" title="Save (Cmd+S)">Save</button>
         <button id="btn-save-as" class="btn" title="Save As (Cmd+Shift+S)">Save As…</button>
+        <button id="btn-export" class="btn" title="Export SCORM 1.2 / HTML (Cmd+E)">Export…</button>
       </div>
 
       <div class="group segmented" role="tablist">
@@ -86,6 +87,67 @@
       <span id="status-msg" class="status-msg">Ready</span>
       <span id="status-meta" class="status-meta"></span>
     </footer>
+
+    <dialog id="export-dialog" class="export-dialog">
+      <form id="export-form" method="dialog" class="export-form">
+        <h3>Export H5P Package</h3>
+        <div class="export-grid">
+          <label>
+            <span>Format</span>
+            <select id="exp-format">
+              <option value="scorm">SCORM 1.2 (.zip)</option>
+              <option value="html">Standalone HTML (folder)</option>
+            </select>
+          </label>
+          <label id="exp-mastery-wrap">
+            <span>Mastery Score (0–100)</span>
+            <input id="exp-mastery" type="number" min="0" max="100" value="75" />
+          </label>
+          <label>
+            <span>Player Language</span>
+            <select id="exp-lang">
+              <option value="en">English (en)</option>
+              <option value="de">Deutsch (de)</option>
+              <option value="fr">Français (fr)</option>
+              <option value="es">Español (es)</option>
+            </select>
+          </label>
+          <label>
+            <span>Max Width (px)</span>
+            <input id="exp-maxwidth" type="number" min="320" max="4000" value="1200" />
+          </label>
+          <label>
+            <span>Margin X (px)</span>
+            <input id="exp-marginx" type="number" min="0" max="400" value="0" />
+          </label>
+          <label>
+            <span>Margin Y (px)</span>
+            <input id="exp-marginy" type="number" min="0" max="400" value="20" />
+          </label>
+          <label class="export-inline-check">
+            <input id="exp-use-brand" type="checkbox" />
+            <span>Brand Color</span>
+            <input id="exp-brand-color" type="color" value="#0d7f86" disabled />
+          </label>
+          <label>
+            <span>Brand Font</span>
+            <input id="exp-brand-font" type="text" placeholder="inherit (or font family)" />
+          </label>
+        </div>
+        <div class="export-checks">
+          <label><input id="exp-show-rights" type="checkbox" /> Show Rights of Use button</label>
+          <label id="exp-embed-wrap"><input id="exp-show-embed" type="checkbox" /> Show Embed button (HTML)</label>
+        </div>
+        <label class="export-css-wrap">
+          <span>Extra CSS (optional)</span>
+          <textarea id="exp-extra-css" rows="3" placeholder="/* Optional CSS rules appended to the export */"></textarea>
+        </label>
+        <div class="export-actions">
+          <button type="button" id="btn-export-cancel" class="btn">Cancel</button>
+          <button type="submit" id="btn-export-run" class="btn primary">Export…</button>
+        </div>
+      </form>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

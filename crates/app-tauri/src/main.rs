@@ -258,6 +258,7 @@ fn main() {
             commands::discard_recoverable,
             commands::update_settings,
             commands::open_external_url,
+            commands::export_document_dialog,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");
