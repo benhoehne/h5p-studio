@@ -485,6 +485,11 @@
   - Root cause: on macOS cold-start from Finder, AppKit delivers `application:openURLs:` (`RunEvent::Opened`) before Tauri's `.setup()` closure finishes calling `app.manage(StudioState)`, causing `handle.state::<StudioState>()` to panic across the Objective-C FFI boundary (`SIGABRT`).
   - Fix in `crates/app-tauri/src/main.rs`: hoisted `pending_open_files` `Arc<Mutex<VecDeque<PathBuf>>>` outside `.setup()`, shared it with `StudioState`, `app.run`, and `single-instance`, and replaced `.state::<StudioState>()` with non-panicking `.try_state::<StudioState>()` across all lifecycle event handlers.
   - Rebuilt `H5P Studio.app` (41.54 MiB) + `H5P Studio_0.1.0_aarch64.dmg` (14.09 MiB) and verified live via `open -a` for both 1-file and 2-file cold-start launches (0 crashes).
+- **Manual QA Round 1 Fixes (Completed & Rebuilt):**
+  - Owner confirmed `WP-05`, `WP-20`, `WP-21`, `WP-23`, and `WP-24` passed in `H5P Studio.app` (with `H5PEditor.ImageCoordinateSelector-1.2` upgraded to patch 11 + `worker-src` CSP added in `387f593`).
+  - **Multi-window event scoping fix (`WP-22`):** Replaced global `listen(...)` in `ui/src/main.ts` with `getCurrentWindow().listen(...)` (Tauri's `match_any_or_filter` delivers `emit_to` events to every `EventTarget::Any` listener) and replaced the remaining `window.emit("close-requested")` / `win.emit("close-requested")` calls in `crates/app-tauri/src/{main.rs,commands.rs}` with `emit_to(...)`. Verified zero global `.emit(` calls remain in `crates/app-tauri/src`.
+  - **External links in Preview (`WP-05`):** Intercepted external `http://`/`https://` link clicks in `crates/h5p-core/src/server/render.rs`, forwarded via `postMessage({ type: 'h5p-open-external', url })` to `ui/src/main.ts`, and added validated `open_external_url` command in `crates/app-tauri/src/commands.rs` opening macOS default browser via `/usr/bin/open` (plus unit test `external_url_validation_allows_only_http_and_https`).
+  - Rebuilt `H5P Studio.app` (41.61 MiB) + `H5P Studio_0.1.0_aarch64.dmg` (14.10 MiB); all 46 offline workspace tests + clippy `-D warnings` pass.
 
 ---
 

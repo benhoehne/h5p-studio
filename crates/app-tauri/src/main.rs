@@ -210,7 +210,7 @@ fn main() {
                 let has_session = state.window_sessions.lock().unwrap().contains_key(label);
                 if !already_closing && has_session {
                     api.prevent_close();
-                    let _ = window.emit("close-requested", ());
+                    let _ = window.emit_to(window.label(), "close-requested", ());
                 }
             }
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
@@ -257,6 +257,7 @@ fn main() {
             commands::recover_document,
             commands::discard_recoverable,
             commands::update_settings,
+            commands::open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");

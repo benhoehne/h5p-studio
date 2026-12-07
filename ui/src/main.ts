@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type LibrarySet = 'v128' | 'classic';
@@ -464,6 +463,16 @@ window.addEventListener('message', (ev) => {
     appendXapiEvent(typeof msg.timestamp === 'number' ? msg.timestamp : Date.now(), msg.statement);
     return;
   }
+  if (
+    ev.source === $framePreview.contentWindow &&
+    msg.type === 'h5p-open-external' &&
+    typeof msg.url === 'string'
+  ) {
+    void invoke('open_external_url', { url: msg.url }).catch((err) => {
+      setStatus(`Could not open link: ${err instanceof Error ? err.message : String(err)}`, 'err');
+    });
+    return;
+  }
   if (ev.source !== $frameEditor.contentWindow) return;
   if (msg.type === 'h5p-editor-ready') {
     $frameEditor.contentWindow?.postMessage(
@@ -592,7 +601,8 @@ async function init() {
   $splitDivider.addEventListener('pointerup', endSplitDrag);
   $splitDivider.addEventListener('pointercancel', endSplitDrag);
 
-  await listen<string>('menu-action', (event) => {
+  const currentWin = getCurrentWindow();
+  await currentWin.listen<string>('menu-action', (event) => {
     switch (event.payload) {
       case 'file_save': void doSave(false); break;
       case 'file_save_as': void doSave(true); break;
@@ -602,14 +612,14 @@ async function init() {
     }
   });
 
-  await listen<DocumentSummary>('document-loaded', (event) => {
+  await currentWin.listen<DocumentSummary>('document-loaded', (event) => {
     if (event.payload) {
       setStatus(`Opened ${event.payload.title}`, 'ok');
       loadSessionFrames(event.payload);
     }
   });
 
-  await listen('close-requested', async () => {
+  await currentWin.listen('close-requested', async () => {
     try {
       if (await guardUnsaved()) {
         await invoke('close_window');

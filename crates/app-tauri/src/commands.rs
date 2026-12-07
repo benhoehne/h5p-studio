@@ -419,9 +419,7 @@ pub async fn close_window(
     if state.quitting.load(Ordering::SeqCst) {
         let next_label = state.window_sessions.lock().unwrap().keys().next().cloned();
         if let Some(next) = next_label {
-            if let Some(win) = app.get_webview_window(&next) {
-                let _ = win.emit("close-requested", ());
-            }
+            let _ = app.emit_to(&next, "close-requested", ());
         } else {
             app.exit(0);
         }
@@ -637,6 +635,34 @@ pub fn discard_recoverable(state: State<'_, StudioState>, id: String) -> Result<
         .map_err(|e| e.to_string())
 }
 
+pub fn validate_external_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.chars().any(|c| c.is_control())
+    {
+        Ok(trimmed)
+    } else {
+        Err(format!("Refused non-HTTP(S) external URL: {trimmed}"))
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let safe_url = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = safe_url;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,5 +762,14 @@ mod tests {
         assert_eq!(doc1.title, "Second Doc");
         assert!(extra2.is_empty());
         assert_ne!(main_doc.session_id, doc1.session_id);
+    }
+
+    #[test]
+    fn external_url_validation_allows_only_http_and_https() {
+        assert!(validate_external_url("https://h5p.org/documentation").is_ok());
+        assert!(validate_external_url("http://example.com/a?b=1").is_ok());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
     }
 }
