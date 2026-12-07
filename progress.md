@@ -50,9 +50,10 @@
   - [x] **WP-32** SCORM 1.2 packager, XSD-valid `imsmanifest.xml`, & clean-room SCORM 1.2 adaptor — *completed, merged & pushed*
   - [x] **WP-33** Desktop Export dialog & `File > Export` integration — *completed, merged & pushed*
   - [x] **WP-34** Golden fixture export suite (4 real fixtures + `xmllint` XSD) & native `h5p-export` CLI — *completed, merged & pushed*
-- [ ] **Phase 4 — Standalone Packaging & Cross-Platform Expansion**
+- [x] **Phase 4 — Standalone Packaging & Cross-Platform Expansion**
   - [x] **WP-40** Self-contained `H5P Studio.app` + `.dmg` bundling — *completed, merged & pushed*
-  - [ ] **WP-41–WP-42** Signing/notarization, cross-platform CI
+  - [ ] **WP-41** Apple Developer ID signing & notarization (optional, awaits Apple Developer ID cert)
+  - [x] **WP-42** Cross-platform Windows & Linux builds, 3-OS CI matrix, and automated GitHub Releases (`v0.1.0`) — *completed & published*
 
 ---
 
@@ -506,6 +507,11 @@
   - Built the tabbed **Settings** screen (`General` + `Libraries`): default view mode, default editor width, default language, library-import behavior on open (`Ask every time` [default] / `Install / update automatically` / `Keep in document only`), plus searchable library list (`User` vs `Bundled`), **`Add / Update from .h5p…`**, and **`Delete`** for user-installed libraries.
   - Added `crates/h5p-core` library-management APIs (`inspect_session_library_updates`, `install_session_embedded_libraries`, `install_libraries_from_h5p_file`, `list_installed_libraries`, `delete_user_library`) + integration test (`tests/library_management.rs`), and wired automatic on-open detection + native install prompt in `crates/app-tauri` and `ui/src/main.ts`.
   - Verification: `npm --prefix ui run build`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (53 passed, 0 failed), and rebuilt `H5P Studio.app` (42.93 MiB) + `H5P Studio_0.1.0_aarch64.dmg` (14.90 MiB).
+- **WP-42 — Cross-Platform Windows & Linux Builds, 3-OS CI & GitHub Release `v0.1.0` (Completed):**
+  - Added Windows (`rundll32 url.dll,FileProtocolHandler`) and Linux (`xdg-open`) external browser link handling in `crates/app-tauri/src/commands.rs`, native non-macOS menu structure in `crates/app-tauri/src/menu.rs` (`Settings…` and `Quit` inside `File` menu), case-insensitive `.h5p` CLI arg matching in `crates/app-tauri/src/main.rs`, and cross-platform bundle metadata in `crates/app-tauri/tauri.conf.json` (`targets: "all"`, `category: "Education"`, NSIS `currentUser`, Linux AppImage config).
+  - Upgraded `.github/workflows/ci.yml` to a 3-OS matrix (`macos-latest`, `ubuntu-22.04`, `windows-latest`) running UI build, Clippy `-D warnings`, and all 53 workspace tests — all 3 OSes passed green.
+  - Published pinned Core 1.28 asset bundle (`assets-v128` prerelease, SHA-256 verified) and added `.github/workflows/release.yml` building and publishing macOS (`.dmg`), Windows (`.exe` NSIS + `.msi`), Linux (`.deb` + `.AppImage`), and `SHA256SUMS.txt` on `v*` tags.
+  - Tagged and published **`v0.1.0`** at `https://github.com/benhoehne/h5p-studio/releases/tag/v0.1.0` with all 5 installers + `SHA256SUMS.txt`.
 
 ---
 

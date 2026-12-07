@@ -108,13 +108,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          find target/release/bundle -type f \( \
+          find target/release/bundle -maxdepth 2 -type f \( \
             -name "*.dmg" -o \
             -name "*.exe" -o \
             -name "*.msi" -o \
             -name "*.deb" -o \
             -name "*.AppImage" \
-          \) -exec cp -v {} release-artifacts/ \;
+          \) ! -name "linuxdeploy*" -exec cp -v {} release-artifacts/ \;
           ls -lh release-artifacts/
 
       - name: Upload platform artifacts
