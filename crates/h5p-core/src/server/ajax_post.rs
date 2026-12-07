@@ -81,7 +81,8 @@ pub async fn handle_post_ajax(
             }
         }
         "library-upload" => handle_library_upload(state, session_id, req).await,
-        "library-install" | "get-content" => (
+        "library-install" => handle_library_install(state, session_id, q).await,
+        "get-content" => (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "success": false,
@@ -98,6 +99,56 @@ pub async fn handle_post_ajax(
         )
             .into_response(),
     }
+}
+
+async fn handle_library_install(state: AppState, session_id: String, q: AjaxQuery) -> Response {
+    if state.workspace.hub_config().base_url.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "message": "This action is not available offline. Configure a Content Type Hub in Settings or use Upload to install a local .h5p package.",
+                "errorCode": "OFFLINE_MODE"
+            })),
+        )
+            .into_response();
+    }
+    let Some(machine_name) = q.id.or(q.machine_name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "message": "Missing library machineName (`id`) parameter",
+                "errorCode": "MISSING_LIBRARY_ID"
+            })),
+        )
+            .into_response();
+    };
+    if let Err(e) = state
+        .workspace
+        .install_library_from_hub(&machine_name)
+        .await
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "success": false,
+                "message": e.to_string(),
+                "errorCode": "HUB_INSTALL_FAILED"
+            })),
+        )
+            .into_response();
+    }
+    let Ok(session_arc) = state.workspace.get_session(&session_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"success": false, "message": "Session not found"})),
+        )
+            .into_response();
+    };
+    let view = Arc::clone(&session_arc.read().library_view);
+    let cache = build_content_type_cache_json(&state, &session_id, &view);
+    Json(json!({ "success": true, "data": cache })).into_response()
 }
 
 async fn handle_filter(req: Request) -> Response {

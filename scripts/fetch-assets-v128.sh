@@ -10,7 +10,7 @@ set -euo pipefail
 REPO="${H5P_STUDIO_REPO:-benhoehne/h5p-studio}"
 TAG="${H5P_ASSETS_TAG:-assets-v128}"
 ARCHIVE="h5p-assets-v128.tar.gz"
-EXPECTED_SHA256="1154e3f67b5ae734bfa9959413bebf286e4c94ce13367e08c0aa2ccba8961deb"
+EXPECTED_SHA256="f8aeef165cc121eff1d7b87a45c2a35fe8a0226239d926a4ec8b1027c41b158c"
 URL="https://github.com/${REPO}/releases/download/${TAG}/${ARCHIVE}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

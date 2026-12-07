@@ -17,12 +17,15 @@ interface DocumentSummary {
 
 type LibraryImportPolicy = 'ask' | 'auto' | 'never';
 
+const OFFICIAL_HUB_URL = 'https://api.h5p.org/v1';
+
 interface AppSettings {
   librarySet: LibrarySet;
   defaultViewMode: ViewMode;
   editorWidth: string;
   editorLanguage: string;
   libraryImportPolicy: LibraryImportPolicy;
+  hubUrl: string;
   splitRatio: number;
 }
 
@@ -53,6 +56,7 @@ let appSettings: AppSettings = {
   editorWidth: '1240px',
   editorLanguage: 'auto',
   libraryImportPolicy: 'ask',
+  hubUrl: OFFICIAL_HUB_URL,
   splitRatio: 0.5,
 };
 const checkedLibrarySessions = new Set<string>();
@@ -602,6 +606,11 @@ const $setDefaultMode = document.getElementById('set-default-mode') as HTMLSelec
 const $setDefaultWidth = document.getElementById('set-default-width') as HTMLSelectElement;
 const $setDefaultLang = document.getElementById('set-default-lang') as HTMLSelectElement;
 const $setLibPolicy = document.getElementById('set-lib-policy') as HTMLSelectElement;
+const $setHubMode = document.getElementById('set-hub-mode') as HTMLSelectElement;
+const $hubCustomRow = document.getElementById('hub-custom-row') as HTMLElement;
+const $setHubUrl = document.getElementById('set-hub-url') as HTMLInputElement;
+const $hubStatus = document.getElementById('hub-status') as HTMLElement;
+const $btnHubSync = document.getElementById('btn-hub-sync') as HTMLButtonElement;
 const $libSearch = document.getElementById('lib-search') as HTMLInputElement;
 const $libSummary = document.getElementById('lib-summary') as HTMLElement;
 const $libList = document.getElementById('lib-list') as HTMLElement;
@@ -697,11 +706,61 @@ function setSettingsTab(tab: 'general' | 'libraries') {
   }
 }
 
+function setHubStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
+  $hubStatus.textContent = msg;
+  $hubStatus.className = kind ? `hub-status ${kind}` : 'hub-status';
+}
+
+function syncHubControlsFromSettings() {
+  const url = (appSettings.hubUrl || '').trim();
+  if (!url) {
+    $setHubMode.value = 'offline';
+    $hubCustomRow.hidden = true;
+    $btnHubSync.disabled = true;
+    setHubStatus('Offline — local libraries only');
+  } else if (url === OFFICIAL_HUB_URL) {
+    $setHubMode.value = 'official';
+    $hubCustomRow.hidden = true;
+    $btnHubSync.disabled = false;
+    setHubStatus(`Using ${OFFICIAL_HUB_URL}`);
+  } else {
+    $setHubMode.value = 'custom';
+    $setHubUrl.value = url;
+    $hubCustomRow.hidden = false;
+    $btnHubSync.disabled = false;
+    setHubStatus(`Using custom Hub: ${url}`);
+  }
+}
+
+async function saveAndSyncHubUrl(rawUrl: string) {
+  try {
+    const updated = await invoke<AppSettings>('update_settings', { patch: { hubUrl: rawUrl } });
+    appSettings.hubUrl = updated.hubUrl ?? '';
+    if (!appSettings.hubUrl) {
+      $btnHubSync.disabled = true;
+      setHubStatus('Offline — local libraries only', 'ok');
+      setStatus('Switched Content Type Hub to Offline mode', 'ok');
+      return;
+    }
+    $btnHubSync.disabled = false;
+    setHubStatus('Syncing Hub catalog…');
+    const count = await invoke<number>('sync_hub_registry');
+    setHubStatus(`Connected — ${count} content types available`, 'ok');
+    setStatus(`Synced ${count} content types from Hub`, 'ok');
+    await refreshInstalledLibraries();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setHubStatus(`Hub error: ${msg}`, 'err');
+    setStatus(`Hub sync failed: ${msg}`, 'err');
+  }
+}
+
 function openSettingsDialog(initialTab: 'general' | 'libraries' = 'general') {
   $setDefaultMode.value = appSettings.defaultViewMode || 'edit';
   $setDefaultWidth.value = appSettings.editorWidth || '1240px';
   $setDefaultLang.value = appSettings.editorLanguage || 'auto';
   $setLibPolicy.value = appSettings.libraryImportPolicy || 'ask';
+  syncHubControlsFromSettings();
   setSettingsTab(initialTab);
   if (!$settingsDialog.open) {
     $settingsDialog.showModal();
@@ -818,6 +877,43 @@ async function init() {
     appSettings.libraryImportPolicy = policy;
     void invoke('update_settings', { patch: { libraryImportPolicy: policy } });
     setStatus('Library import behavior updated', 'ok');
+  });
+
+  $setHubMode.addEventListener('change', () => {
+    const mode = $setHubMode.value;
+    if (mode === 'offline') {
+      $hubCustomRow.hidden = true;
+      void saveAndSyncHubUrl('');
+    } else if (mode === 'official') {
+      $hubCustomRow.hidden = true;
+      void saveAndSyncHubUrl(OFFICIAL_HUB_URL);
+    } else {
+      $hubCustomRow.hidden = false;
+      $btnHubSync.disabled = false;
+      $setHubUrl.focus();
+      setHubStatus('Enter your Catharsis Hub URL and click Sync Hub');
+    }
+  });
+
+  $btnHubSync.addEventListener('click', () => {
+    const mode = $setHubMode.value;
+    if (mode === 'official') {
+      void saveAndSyncHubUrl(OFFICIAL_HUB_URL);
+    } else if (mode === 'custom') {
+      const customUrl = $setHubUrl.value.trim();
+      if (!customUrl) {
+        setHubStatus('Enter a valid http(s):// Hub URL first', 'err');
+        return;
+      }
+      void saveAndSyncHubUrl(customUrl);
+    }
+  });
+
+  $setHubUrl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      $btnHubSync.click();
+    }
   });
 
   $libSearch.addEventListener('input', renderLibrariesList);
@@ -960,6 +1056,7 @@ async function init() {
       editorWidth: boot.settings.editorWidth || '1240px',
       editorLanguage: boot.settings.editorLanguage || 'auto',
       libraryImportPolicy: (boot.settings.libraryImportPolicy as LibraryImportPolicy) || 'ask',
+      hubUrl: typeof boot.settings.hubUrl === 'string' ? boot.settings.hubUrl : OFFICIAL_HUB_URL,
       splitRatio: boot.settings.splitRatio ?? 0.5,
     };
     $selWidth.value = appSettings.editorWidth;

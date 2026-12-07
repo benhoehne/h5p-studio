@@ -15,6 +15,7 @@ pub use super::ajax_post::{get_user_data, handle_post_ajax, reset_user_data, set
 #[derive(Debug, Deserialize, Default)]
 pub struct AjaxQuery {
     pub action: Option<String>,
+    pub id: Option<String>,
     #[serde(rename = "machineName")]
     pub machine_name: Option<String>,
     #[serde(rename = "majorVersion")]
@@ -63,35 +64,116 @@ pub(crate) fn build_content_type_cache_json(
     view: &HashMap<LibraryId, InstalledLibrary>,
 ) -> Value {
     let manifest = &state.workspace.manifest;
-    let libs: Vec<Value> = LibraryStore::latest_by_machine(view)
-        .into_iter()
-        .filter(|lib| lib.meta.runnable)
-        .map(|lib| {
-            let icon = lib.has_file("icon.svg").then(|| {
-                state.prefixed(&format!(
-                    "/h5p/libraries/{session_id}/{}/icon.svg",
-                    lib.id.folder_name()
-                ))
-            });
-            json!({
-                "machineName": lib.id.machine_name,
-                "majorVersion": lib.id.major_version,
-                "minorVersion": lib.id.minor_version,
-                "patchVersion": lib.meta.patch_version,
-                "localMajorVersion": lib.id.major_version,
-                "localMinorVersion": lib.id.minor_version,
-                "localPatchVersion": lib.meta.patch_version,
-                "title": lib.meta.title,
-                "description": "",
-                "owner": lib.meta.author.clone().unwrap_or_default(),
-                "icon": icon,
-                "installed": true,
-                "isUpToDate": true,
-                "canInstall": false,
-                "restricted": false
+    let hub_enabled = state.workspace.hub_config().base_url.is_some();
+    let hub_items = state.workspace.hub_cached_content_types();
+
+    let mut local_by_machine: HashMap<String, &InstalledLibrary> = HashMap::new();
+    for lib in LibraryStore::latest_by_machine(view) {
+        if lib.meta.runnable {
+            local_by_machine.insert(lib.id.machine_name.clone(), lib);
+        }
+    }
+
+    let mut libs: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for ct in &hub_items {
+        let compatible = (
+            ct.core_api_version_needed.major,
+            ct.core_api_version_needed.minor,
+        ) <= (manifest.core_api_major, manifest.core_api_minor);
+        let local = local_by_machine.get(&ct.id).copied();
+        let installed = local.is_some();
+        let is_up_to_date = match local {
+            Some(l) => {
+                (l.id.major_version, l.id.minor_version, l.meta.patch_version)
+                    >= (ct.version.major, ct.version.minor, ct.version.patch)
+            }
+            None => false,
+        };
+        let can_install = hub_enabled && compatible && (!installed || !is_up_to_date);
+        let icon = ct.icon.clone().or_else(|| {
+            local.and_then(|l| {
+                l.has_file("icon.svg").then(|| {
+                    state.prefixed(&format!(
+                        "/h5p/libraries/{session_id}/{}/icon.svg",
+                        l.id.folder_name()
+                    ))
+                })
             })
-        })
-        .collect();
+        });
+        let title = if !ct.title.is_empty() {
+            ct.title.clone()
+        } else if let Some(l) = local {
+            l.meta.title.clone()
+        } else {
+            ct.id.clone()
+        };
+
+        let mut entry = json!({
+            "machineName": ct.id,
+            "majorVersion": ct.version.major,
+            "minorVersion": ct.version.minor,
+            "patchVersion": ct.version.patch,
+            "h5pMajorVersion": ct.core_api_version_needed.major,
+            "h5pMinorVersion": ct.core_api_version_needed.minor,
+            "title": title,
+            "summary": ct.summary,
+            "description": ct.description,
+            "owner": ct.owner,
+            "icon": icon,
+            "createdAt": ct.created_at,
+            "updatedAt": ct.updated_at,
+            "isRecommended": ct.is_recommended,
+            "popularity": ct.popularity,
+            "screenshots": ct.screenshots,
+            "license": ct.license,
+            "example": ct.example,
+            "tutorial": ct.tutorial,
+            "keywords": ct.keywords,
+            "categories": ct.categories,
+            "installed": installed,
+            "isUpToDate": is_up_to_date,
+            "canInstall": can_install,
+            "restricted": false
+        });
+        if let (Some(l), Some(obj)) = (local, entry.as_object_mut()) {
+            obj.insert("localMajorVersion".into(), json!(l.id.major_version));
+            obj.insert("localMinorVersion".into(), json!(l.id.minor_version));
+            obj.insert("localPatchVersion".into(), json!(l.meta.patch_version));
+        }
+        seen.insert(ct.id.clone());
+        libs.push(entry);
+    }
+
+    for lib in LibraryStore::latest_by_machine(view) {
+        if !lib.meta.runnable || seen.contains(&lib.id.machine_name) {
+            continue;
+        }
+        let icon = lib.has_file("icon.svg").then(|| {
+            state.prefixed(&format!(
+                "/h5p/libraries/{session_id}/{}/icon.svg",
+                lib.id.folder_name()
+            ))
+        });
+        libs.push(json!({
+            "machineName": lib.id.machine_name,
+            "majorVersion": lib.id.major_version,
+            "minorVersion": lib.id.minor_version,
+            "patchVersion": lib.meta.patch_version,
+            "localMajorVersion": lib.id.major_version,
+            "localMinorVersion": lib.id.minor_version,
+            "localPatchVersion": lib.meta.patch_version,
+            "title": lib.meta.title,
+            "description": "",
+            "owner": lib.meta.author.clone().unwrap_or_default(),
+            "icon": icon,
+            "installed": true,
+            "isUpToDate": true,
+            "canInstall": false,
+            "restricted": false
+        }));
+    }
 
     json!({
         "outdated": false,

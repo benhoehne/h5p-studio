@@ -16,6 +16,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - Also ships as a fast standalone batch CLI (`h5p-export`)
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior
+  - **Content Type Hub (Official H5P Hub & [Catharsis](https://github.com/otacke/catharsis)):** Bundles all 53 officially published H5P Hub content types for Core 1.28, and lets you configure either the official H5P Hub (`https://api.h5p.org/v1`), a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub server URL, or pure **Offline** mode in **Settings → Libraries**
   - Automatically detects new or higher-patch libraries inside opened `.h5p` files (asks by default, configurable to automatic or document-only)
   - Inspect, add/update from `.h5p`, and delete user-installed libraries in **Settings → Libraries**
 
@@ -67,13 +68,16 @@ The bundled H5P Core 1.28 runtime, editor, and libraries are gitignored (`assets
 ./scripts/fetch-assets-v128.sh
 ```
 
-**Option B — Assemble manually from upstream / local libraries:**
+**Option B — Assemble directly from upstream H5P:**
 
 ```bash
 # Fetch official H5P Core 1.28.0 + Editor 1.28.2 from GitHub
 ./scripts/fetch-h5p-core.sh
 
-# Sync a local directory of H5P Core 1.28 libraries (folders containing library.json)
+# Download all officially published H5P Hub content types compatible with Core 1.28
+./scripts/fetch-official-libraries.sh
+
+# Or sync a custom local directory of Core 1.28 libraries (folders containing library.json)
 ./scripts/sync-libraries-v128.sh /path/to/libraries-v128
 
 # Optional: copy local .h5p packages into tests/fixtures/ for --include-ignored tests

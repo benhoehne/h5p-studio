@@ -181,6 +181,7 @@ pub struct SettingsPatch {
     pub editor_width: Option<String>,
     pub editor_language: Option<String>,
     pub library_import_policy: Option<String>,
+    pub hub_url: Option<String>,
     pub split_ratio: Option<f64>,
 }
 
@@ -208,6 +209,13 @@ pub fn update_settings(
         if matches!(policy.as_str(), "ask" | "auto" | "never") {
             s.library_import_policy = policy;
         }
+    }
+    if let Some(raw_hub) = patch.hub_url {
+        let cfg = state
+            .workspace
+            .set_hub_config(Some(&raw_hub), Some(s.hub_site_uuid.clone()))
+            .map_err(|e| e.to_string())?;
+        s.hub_url = cfg.base_url.unwrap_or_default();
     }
     if let Some(r) = patch.split_ratio {
         if (0.2..=0.8).contains(&r) {
@@ -951,6 +959,23 @@ pub async fn delete_installed_library(
         .map_err(|e| format!("Failed to join library delete task: {e}"))?
         .map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn sync_hub_registry(state: State<'_, StudioState>) -> Result<usize, String> {
+    let (uuid, count) = state
+        .workspace
+        .refresh_hub_registry()
+        .await
+        .map_err(|e| e.to_string())?;
+    {
+        let mut s = state.settings.lock().unwrap();
+        if !uuid.is_empty() && s.hub_site_uuid != uuid {
+            s.hub_site_uuid = uuid;
+            let _ = s.save_atomic(&state.settings_path);
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

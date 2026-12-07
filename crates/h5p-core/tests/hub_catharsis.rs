@@ -1,0 +1,192 @@
+use axum::extract::{Form, Path as AxumPath};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use h5p_core::{
+    normalize_hub_base_url, start_server, CoreAssetManifest, H5pAssetPaths, LibrarySet,
+    WorkspaceManager,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+fn synthetic_workspace(user_dir: PathBuf) -> Arc<WorkspaceManager> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let paths = H5pAssetPaths {
+        core_dir: root.join("core"),
+        editor_dir: root.join("editor"),
+        classic_libraries_dir: root.join("libraries"),
+        v128_libraries_dir: Some(root.join("libraries-v128")),
+        user_libraries_dir: Some(user_dir),
+    };
+    Arc::new(WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap())
+}
+
+fn build_pkg(folder: &str, machine: &str) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(&mut buf);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let h5p = json!({
+        "title": "Hub Pkg", "language": "en", "mainLibrary": machine, "embedTypes": ["iframe"],
+        "preloadedDependencies": [{ "machineName": machine, "majorVersion": 1, "minorVersion": 0 }]
+    });
+    zip.start_file("h5p.json", opts).unwrap();
+    zip.write_all(&serde_json::to_vec(&h5p).unwrap()).unwrap();
+    zip.start_file("content/content.json", opts).unwrap();
+    zip.write_all(b"{}").unwrap();
+    let lib = json!({
+        "title": "Catharsis Widget", "machineName": machine,
+        "majorVersion": 1, "minorVersion": 0, "patchVersion": 3, "runnable": 1
+    });
+    zip.start_file(format!("{folder}/library.json"), opts)
+        .unwrap();
+    zip.write_all(&serde_json::to_vec(&lib).unwrap()).unwrap();
+    zip.finish().unwrap();
+    buf.into_inner()
+}
+
+#[derive(Deserialize)]
+struct UuidForm {
+    uuid: Option<String>,
+}
+
+#[test]
+fn hub_url_normalization_supports_official_catharsis_and_offline() {
+    assert_eq!(normalize_hub_base_url("").unwrap(), None);
+    assert_eq!(normalize_hub_base_url("   ").unwrap(), None);
+    assert_eq!(
+        normalize_hub_base_url("https://api.h5p.org/v1/")
+            .unwrap()
+            .as_deref(),
+        Some("https://api.h5p.org/v1")
+    );
+    assert_eq!(
+        normalize_hub_base_url("https://catharsis.example.org/content-types/")
+            .unwrap()
+            .as_deref(),
+        Some("https://catharsis.example.org")
+    );
+    assert!(normalize_hub_base_url("ftp://evil.example.org").is_err());
+    assert!(normalize_hub_base_url("not a url").is_err());
+}
+
+#[tokio::test]
+async fn catharsis_hub_registry_merge_and_live_install_with_redirect() {
+    let pkg = Arc::new(build_pkg(
+        "Test.CatharsisWidget-1.0",
+        "Test.CatharsisWidget",
+    ));
+    let pkg_origin = pkg.clone();
+    let mock = Router::new()
+        .route(
+            "/sites",
+            post(|| async { Json(json!({ "uuid": "11111111-2222-4333-8444-555555555555" })) }),
+        )
+        .route(
+            "/content-types",
+            post(|Form(f): Form<UuidForm>| async move {
+                let ok = f
+                    .uuid
+                    .as_deref()
+                    .and_then(|u| uuid::Uuid::parse_str(u).ok())
+                    .is_some();
+                if !ok {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "Missing UUID" })),
+                    )
+                        .into_response();
+                }
+                Json(json!({ "contentTypes": [{
+                "id": "Test.CatharsisWidget",
+                "version": { "major": 1, "minor": 0, "patch": 3 },
+                "coreApiVersionNeeded": { "major": 1, "minor": 28 },
+                "title": "Catharsis Widget", "summary": "Served by Catharsis", "owner": "SNORDIAN"
+            }]}))
+            .into_response()
+            }),
+        )
+        .route(
+            "/content-types/{m}",
+            get(|AxumPath(m): AxumPath<String>| async move {
+                Redirect::temporary(&format!("/origin/{m}"))
+            }),
+        )
+        .route(
+            "/origin/Test.CatharsisWidget",
+            get(move || {
+                let b = pkg_origin.clone();
+                async move { (StatusCode::OK, (*b).clone()) }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let user_dir = tmp.path().join("user_libs");
+    let ws = synthetic_workspace(user_dir.clone());
+    ws.set_hub_config(Some(&format!("http://{addr}/content-types/")), None)
+        .unwrap();
+
+    let (uuid, count) = ws.refresh_hub_registry().await.unwrap();
+    assert_eq!(uuid, "11111111-2222-4333-8444-555555555555");
+    assert_eq!(count, 1);
+
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let srv = start_server(ws.clone()).await.unwrap();
+    let http = reqwest::Client::new();
+
+    let before: serde_json::Value = http
+        .get(format!(
+            "{}/h5p/ajax/{}?action=content-type-cache",
+            srv.base_url, doc.session_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ct = before["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["machineName"] == "Test.CatharsisWidget")
+        .unwrap();
+    assert_eq!(ct["installed"], false);
+    assert_eq!(ct["canInstall"], true);
+
+    let inst: serde_json::Value = http
+        .post(format!(
+            "{}/h5p/ajax/{}?action=library-install&id=Test.CatharsisWidget",
+            srv.base_url, doc.session_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inst["success"], true);
+    assert!(user_dir
+        .join("Test.CatharsisWidget-1.0/library.json")
+        .is_file());
+    let after = inst["data"]["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["machineName"] == "Test.CatharsisWidget")
+        .unwrap();
+    assert_eq!(after["installed"], true);
+    assert_eq!(after["isUpToDate"], true);
+    assert_eq!(after["canInstall"], false);
+}

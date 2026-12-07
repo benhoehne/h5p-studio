@@ -151,6 +151,32 @@
         </section>
 
         <section id="tab-libraries" class="tab-panel" hidden>
+          <div class="hub-card">
+            <div class="hub-card-head">
+              <div>
+                <strong>Content Type Hub</strong>
+                <p>Install or update libraries from the official H5P Hub or a custom Catharsis server.</p>
+              </div>
+              <select id="set-hub-mode">
+                <option value="official">Official H5P Hub</option>
+                <option value="custom">Custom Hub (Catharsis)</option>
+                <option value="offline">Offline (local only)</option>
+              </select>
+            </div>
+            <div id="hub-custom-row" class="hub-custom-row" hidden>
+              <input
+                id="set-hub-url"
+                type="url"
+                placeholder="https://catharsis.example.org"
+                aria-label="Custom Hub URL"
+              />
+            </div>
+            <div class="hub-actions">
+              <span id="hub-status" class="hub-status"></span>
+              <button type="button" id="btn-hub-sync" class="btn small">Sync Hub</button>
+            </div>
+          </div>
+
           <div class="lib-toolbar">
             <input
               id="lib-search"

@@ -1,4 +1,7 @@
 use crate::error::{H5pError, Result};
+use crate::hub::{
+    download_hub_package, fetch_hub_registry, normalize_hub_base_url, HubConfig, HubContentType,
+};
 use crate::libraries::{scan_dir, InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
 use crate::package::{
@@ -159,6 +162,8 @@ pub struct WorkspaceManager {
     _temp_root: Option<TempDir>,
     libraries: RwLock<Arc<LibraryStore>>,
     sessions: RwLock<HashMap<Uuid, Arc<RwLock<DocumentSession>>>>,
+    hub_config: RwLock<HubConfig>,
+    hub_cache: RwLock<Vec<HubContentType>>,
 }
 
 impl WorkspaceManager {
@@ -175,6 +180,8 @@ impl WorkspaceManager {
             _temp_root: Some(temp_root),
             libraries,
             sessions: RwLock::new(HashMap::new()),
+            hub_config: RwLock::new(HubConfig::default()),
+            hub_cache: RwLock::new(Vec::new()),
         })
     }
 
@@ -192,7 +199,71 @@ impl WorkspaceManager {
             _temp_root: None,
             libraries,
             sessions: RwLock::new(HashMap::new()),
+            hub_config: RwLock::new(HubConfig::default()),
+            hub_cache: RwLock::new(Vec::new()),
         })
+    }
+
+    pub fn hub_config(&self) -> HubConfig {
+        self.hub_config.read().clone()
+    }
+
+    pub fn hub_cached_content_types(&self) -> Vec<HubContentType> {
+        self.hub_cache.read().clone()
+    }
+
+    /// Updates the configured Content Type Hub URL (official H5P Hub, Catharsis, or `None`/empty for offline).
+    pub fn set_hub_config(
+        &self,
+        raw_url: Option<&str>,
+        site_uuid: Option<String>,
+    ) -> Result<HubConfig> {
+        let normalized = match raw_url {
+            Some(s) => normalize_hub_base_url(s)?,
+            None => None,
+        };
+        let mut cfg = self.hub_config.write();
+        let url_changed = cfg.base_url != normalized;
+        cfg.base_url = normalized;
+        if let Some(u) = site_uuid {
+            if !u.trim().is_empty() {
+                cfg.site_uuid = u.trim().to_string();
+            }
+        }
+        if url_changed {
+            self.hub_cache.write().clear();
+        }
+        Ok(cfg.clone())
+    }
+
+    /// Fetches the content-type catalog from the configured Hub (official or Catharsis) and caches it.
+    /// Returns `(site_uuid, count)`. In offline mode (`base_url == None`), clears cache and returns 0.
+    pub async fn refresh_hub_registry(&self) -> Result<(String, usize)> {
+        let cfg = self.hub_config();
+        let Some(base_url) = cfg.base_url else {
+            self.hub_cache.write().clear();
+            return Ok((cfg.site_uuid, 0));
+        };
+        let (resolved_uuid, items) = fetch_hub_registry(&base_url, &cfg.site_uuid).await?;
+        let count = items.len();
+        self.hub_config.write().site_uuid = resolved_uuid.clone();
+        *self.hub_cache.write() = items;
+        Ok((resolved_uuid, count))
+    }
+
+    /// Downloads a content type `.h5p` package from the configured Hub (official or Catharsis)
+    /// and atomically installs all new/updated libraries into `user_libraries_dir`.
+    pub async fn install_library_from_hub(&self, machine_name: &str) -> Result<Vec<LibraryId>> {
+        let cfg = self.hub_config();
+        let Some(base_url) = cfg.base_url else {
+            return Err(H5pError::InvalidPackage(
+                "No Content Type Hub configured (offline mode)".into(),
+            ));
+        };
+        let staging = tempfile::Builder::new().prefix("h5p-hub-dl-").tempdir()?;
+        let pkg_path = staging.path().join("package.h5p");
+        download_hub_package(&base_url, machine_name, &pkg_path).await?;
+        self.install_libraries_from_h5p_file(&pkg_path)
     }
 
     pub fn libraries(&self) -> Arc<LibraryStore> {

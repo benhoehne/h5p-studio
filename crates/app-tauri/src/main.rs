@@ -106,6 +106,13 @@ fn main() {
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
 
+            if let Err(e) = workspace.set_hub_config(
+                Some(&loaded_settings.hub_url),
+                Some(loaded_settings.hub_site_uuid.clone()),
+            ) {
+                tracing::warn!("Invalid hub_url in settings.json (falling back to offline): {e}");
+            }
+
             let recoverable = workspace.scan_and_prune_recoverable().unwrap_or_else(|e| {
                 tracing::warn!("Failed scanning recoverable workspaces: {e}");
                 Vec::new()
@@ -123,7 +130,7 @@ fn main() {
             tracing::info!("Embedded H5P server listening on {}", server.base_url);
 
             app.manage(StudioState {
-                workspace,
+                workspace: workspace.clone(),
                 server,
                 pending_open_files: pending_for_setup,
                 window_initial_files: Arc::new(Mutex::new(HashMap::new())),
@@ -136,6 +143,30 @@ fn main() {
                 settings_path,
                 settings: Mutex::new(loaded_settings),
             });
+
+            // Non-blocking background Hub catalog sync on startup (offline-safe).
+            if workspace.hub_config().base_url.is_some() {
+                let handle_bg = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = handle_bg.try_state::<StudioState>() {
+                        match state.workspace.refresh_hub_registry().await {
+                            Ok((uuid, count)) => {
+                                tracing::info!(count, "Synced Content Type Hub catalog");
+                                let mut s = state.settings.lock().unwrap();
+                                if s.hub_site_uuid != uuid && !uuid.is_empty() {
+                                    s.hub_site_uuid = uuid;
+                                    let _ = s.save_atomic(&state.settings_path);
+                                }
+                            }
+                            Err(e) => {
+                                tracing::info!(
+                                    "Content Type Hub sync skipped (offline or unreachable): {e}"
+                                );
+                            }
+                        }
+                    }
+                });
+            }
 
             let app_menu = menu::build_menu(app.handle(), &recents)?;
             app.set_menu(app_menu)?;
@@ -274,6 +305,7 @@ fn main() {
             commands::list_installed_libraries,
             commands::add_libraries_from_dialog,
             commands::delete_installed_library,
+            commands::sync_hub_registry,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");

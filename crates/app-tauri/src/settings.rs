@@ -1,4 +1,4 @@
-use h5p_core::LibrarySet;
+use h5p_core::{LibrarySet, OFFICIAL_HUB_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -22,6 +22,8 @@ pub struct AppSettings {
     pub editor_width: String,
     pub editor_language: String,
     pub library_import_policy: String,
+    pub hub_url: String,
+    pub hub_site_uuid: String,
     pub window_bounds: Option<WindowBounds>,
     pub recent_files: Vec<String>,
     pub split_ratio: f64,
@@ -35,6 +37,8 @@ impl Default for AppSettings {
             editor_width: "1240px".to_string(),
             editor_language: "auto".to_string(),
             library_import_policy: "ask".to_string(),
+            hub_url: OFFICIAL_HUB_URL.to_string(),
+            hub_site_uuid: String::new(),
             window_bounds: None,
             recent_files: Vec::new(),
             split_ratio: 0.5,
@@ -124,6 +128,8 @@ mod tests {
             editor_width: "1000px".into(),
             editor_language: "de".into(),
             library_import_policy: "auto".into(),
+            hub_url: "https://catharsis.example.org".into(),
+            hub_site_uuid: "11111111-2222-4333-8444-555555555555".into(),
             window_bounds: Some(WindowBounds {
                 width: 1280.0,
                 height: 820.0,

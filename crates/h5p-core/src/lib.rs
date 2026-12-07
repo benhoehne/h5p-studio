@@ -2,6 +2,7 @@
 
 pub mod defaults;
 pub mod error;
+pub mod hub;
 pub mod libraries;
 pub mod manifest;
 pub mod package;
@@ -10,6 +11,7 @@ pub mod session;
 pub mod types;
 
 pub use error::{H5pError, Result};
+pub use hub::{normalize_hub_base_url, HubConfig, HubContentType, OFFICIAL_HUB_URL};
 pub use libraries::LibraryStore;
 pub use manifest::{CoreAssetManifest, H5pAssetPaths};
 pub use server::{start_server, ServerHandle};

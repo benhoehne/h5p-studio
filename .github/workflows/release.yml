@@ -17,7 +17,7 @@ permissions:
 env:
   ASSETS_RELEASE_TAG: assets-v128
   ASSETS_ARCHIVE_NAME: h5p-assets-v128.tar.gz
-  ASSETS_SHA256: 1154e3f67b5ae734bfa9959413bebf286e4c94ce13367e08c0aa2ccba8961deb
+  ASSETS_SHA256: f8aeef165cc121eff1d7b87a45c2a35fe8a0226239d926a4ec8b1027c41b158c
 
 jobs:
   build:
