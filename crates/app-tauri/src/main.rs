@@ -24,30 +24,43 @@ fn main() {
         .map(PathBuf::from)
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file())
         .collect();
+    let pending_open_files = Arc::new(Mutex::new(initial_files));
+    let pending_for_si = pending_open_files.clone();
+    let pending_for_setup = pending_open_files.clone();
+    let pending_for_run = pending_open_files.clone();
 
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            let paths: Vec<PathBuf> = args
-                .into_iter()
-                .skip(1)
-                .map(PathBuf::from)
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file())
-                .collect();
-            if paths.is_empty() {
-                if let Some(win) = windows::focused_window(app) {
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
-            } else {
-                let h = app.clone();
-                let lib_set = app.state::<StudioState>().current_library_set();
-                tauri::async_runtime::spawn(async move {
-                    for p in paths {
-                        let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
+        .plugin(tauri_plugin_single_instance::init(
+            move |app, args, _cwd| {
+                let paths: Vec<PathBuf> = args
+                    .into_iter()
+                    .skip(1)
+                    .map(PathBuf::from)
+                    .filter(|p| {
+                        p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file()
+                    })
+                    .collect();
+                if paths.is_empty() {
+                    if let Some(win) = windows::focused_window(app) {
+                        let _ = win.unminimize();
+                        let _ = win.set_focus();
                     }
-                });
-            }
-        }))
+                } else if let Some(state) = app.try_state::<StudioState>() {
+                    let h = app.clone();
+                    let lib_set = state.current_library_set();
+                    tauri::async_runtime::spawn(async move {
+                        for p in paths {
+                            let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
+                        }
+                    });
+                } else {
+                    let mut q = pending_for_si.lock().unwrap();
+                    for p in paths {
+                        q.push_back(p);
+                    }
+                }
+            },
+        ))
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let mut extra_paths = Vec::new();
@@ -103,7 +116,7 @@ fn main() {
             app.manage(StudioState {
                 workspace,
                 server,
-                pending_open_files: Arc::new(Mutex::new(initial_files)),
+                pending_open_files: pending_for_setup,
                 window_initial_files: Arc::new(Mutex::new(HashMap::new())),
                 window_sessions: Arc::new(Mutex::new(HashMap::new())),
                 closing_windows: Mutex::new(HashSet::new()),
@@ -186,7 +199,9 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                let state = window.state::<StudioState>();
+                let Some(state) = window.try_state::<StudioState>() else {
+                    return;
+                };
                 if let Some(win) = window.app_handle().get_webview_window(window.label()) {
                     state.save_window_bounds_from(&win);
                 }
@@ -199,6 +214,9 @@ fn main() {
                 }
             }
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                let Some(state) = window.try_state::<StudioState>() else {
+                    return;
+                };
                 let h5p_paths: Vec<PathBuf> = paths
                     .iter()
                     .filter(|p| {
@@ -212,7 +230,7 @@ fn main() {
                 if !h5p_paths.is_empty() {
                     let h = window.app_handle().clone();
                     let asking = window.label().to_string();
-                    let lib_set = window.state::<StudioState>().current_library_set();
+                    let lib_set = state.current_library_set();
                     tauri::async_runtime::spawn(async move {
                         for p in h5p_paths {
                             let _ = commands::open_path_in_app(&h, Some(&asking), p, lib_set).await;
@@ -243,14 +261,15 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");
 
-    app.run(|handle, event| match event {
+    app.run(move |handle, event| match event {
         RunEvent::ExitRequested { api, .. } => {
-            let state = handle.state::<StudioState>();
-            let first_label = state.window_sessions.lock().unwrap().keys().next().cloned();
-            if let Some(label) = first_label {
-                api.prevent_exit();
-                state.quitting.store(true, Ordering::SeqCst);
-                let _ = handle.emit_to(&label, "close-requested", ());
+            if let Some(state) = handle.try_state::<StudioState>() {
+                let first_label = state.window_sessions.lock().unwrap().keys().next().cloned();
+                if let Some(label) = first_label {
+                    api.prevent_exit();
+                    state.quitting.store(true, Ordering::SeqCst);
+                    let _ = handle.emit_to(&label, "close-requested", ());
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -262,21 +281,30 @@ fn main() {
             if paths.is_empty() {
                 return;
             }
-            let state = handle.state::<StudioState>();
-            let has_ready_window = !state.window_sessions.lock().unwrap().is_empty();
-            if !has_ready_window {
-                let mut q = state.pending_open_files.lock().unwrap();
+            if let Some(state) = handle.try_state::<StudioState>() {
+                let has_ready_window = !state.window_sessions.lock().unwrap().is_empty();
+                if !has_ready_window {
+                    let mut q = pending_for_run.lock().unwrap();
+                    for p in paths {
+                        q.push_back(p);
+                    }
+                } else {
+                    let h = handle.clone();
+                    let lib_set = state.current_library_set();
+                    tauri::async_runtime::spawn(async move {
+                        for p in paths {
+                            let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
+                        }
+                    });
+                }
+            } else {
+                // On macOS cold-start from Finder, application:openURLs: fires before setup()
+                // finishes managing StudioState. Queue paths in the shared pending queue so
+                // bootstrap_app picks them up immediately once setup() completes.
+                let mut q = pending_for_run.lock().unwrap();
                 for p in paths {
                     q.push_back(p);
                 }
-            } else {
-                let h = handle.clone();
-                let lib_set = state.current_library_set();
-                tauri::async_runtime::spawn(async move {
-                    for p in paths {
-                        let _ = commands::open_path_in_app(&h, None, p, lib_set).await;
-                    }
-                });
             }
         }
         _ => {}

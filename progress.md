@@ -480,6 +480,11 @@
   - Read `/Volumes/LUCARIO/Github/h5p-export-cli` (`README.md`, `src/{exporter,core,brand}.ts`, `src/templates/{scorm,simple}.ts`, `vendor/scorm-client/*`, and `@lumieducation/h5p-html-exporter` internals) strictly read-only.
   - Ran `node build/src/cli.js --input <temp copy of 4 fixtures> --output <temp> --format both --core 1.28` — all 4 fixtures exported cleanly with exit code 0.
   - Authored `/Volumes/LUCARIO/Github/h5p-studio/docs/exporter-design.md` with explicit `[read from code]`, `[observed in reference output]`, and `[assumed]` provenance markers plus proposed `WP-31`–`WP-34` breakdown.
+  - Merged `wp-30-exporter-design` into `main` and pushed (`951fccd`).
+- **macOS Cold-Start Finder Open Hotfix (Completed & Verified):**
+  - Root cause: on macOS cold-start from Finder, AppKit delivers `application:openURLs:` (`RunEvent::Opened`) before Tauri's `.setup()` closure finishes calling `app.manage(StudioState)`, causing `handle.state::<StudioState>()` to panic across the Objective-C FFI boundary (`SIGABRT`).
+  - Fix in `crates/app-tauri/src/main.rs`: hoisted `pending_open_files` `Arc<Mutex<VecDeque<PathBuf>>>` outside `.setup()`, shared it with `StudioState`, `app.run`, and `single-instance`, and replaced `.state::<StudioState>()` with non-panicking `.try_state::<StudioState>()` across all lifecycle event handlers.
+  - Rebuilt `H5P Studio.app` (41.54 MiB) + `H5P Studio_0.1.0_aarch64.dmg` (14.09 MiB) and verified live via `open -a` for both 1-file and 2-file cold-start launches (0 crashes).
 
 ---
 
