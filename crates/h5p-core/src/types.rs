@@ -3,12 +3,34 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 
+fn deserialize_u32_flexible<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    match val {
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| serde::de::Error::custom(format!("expected u32, got {n}"))),
+        Value::String(s) => s
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| serde::de::Error::custom(format!("expected u32 string, got `{s}`"))),
+        other => Err(serde::de::Error::custom(format!(
+            "expected u32 or numeric string, got {other}"
+        ))),
+    }
+}
+
 /// Identifies a specific H5P library version `(machineName, major, minor)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryId {
     pub machine_name: String,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub major_version: u32,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub minor_version: u32,
 }
 
@@ -80,7 +102,9 @@ pub struct AssetPath {
 #[serde(rename_all = "camelCase")]
 pub struct LibraryDependency {
     pub machine_name: String,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub major_version: u32,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub minor_version: u32,
 }
 
@@ -103,9 +127,11 @@ impl LibraryDependency {
 pub struct LibraryJson {
     pub title: String,
     pub machine_name: String,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub major_version: u32,
+    #[serde(deserialize_with = "deserialize_u32_flexible")]
     pub minor_version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_u32_flexible")]
     pub patch_version: u32,
     #[serde(default, deserialize_with = "deserialize_runnable")]
     pub runnable: bool,

@@ -33,7 +33,7 @@ fn build_pkg(folder: &str, machine: &str) -> Vec<u8> {
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let h5p = json!({
         "title": "Hub Pkg", "language": "en", "mainLibrary": machine, "embedTypes": ["iframe"],
-        "preloadedDependencies": [{ "machineName": machine, "majorVersion": 1, "minorVersion": 0 }]
+        "preloadedDependencies": [{ "machineName": machine, "majorVersion": "1", "minorVersion": "0" }]
     });
     zip.start_file("h5p.json", opts).unwrap();
     zip.write_all(&serde_json::to_vec(&h5p).unwrap()).unwrap();
@@ -41,7 +41,7 @@ fn build_pkg(folder: &str, machine: &str) -> Vec<u8> {
     zip.write_all(b"{}").unwrap();
     let lib = json!({
         "title": "Catharsis Widget", "machineName": machine,
-        "majorVersion": 1, "minorVersion": 0, "patchVersion": 3, "runnable": 1
+        "majorVersion": "1", "minorVersion": "0", "patchVersion": "3", "runnable": "1"
     });
     zip.start_file(format!("{folder}/library.json"), opts)
         .unwrap();
