@@ -22,7 +22,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
 
 ## Download
 
-Prebuilt self-contained installers are published on the [GitHub Releases](../../releases) page:
+Prebuilt installers are published on the [GitHub Releases](https://github.com/benhoehne/h5p-studio/releases) page:
 
 | Platform | Installer |
 | --- | --- |
@@ -35,16 +35,25 @@ Prebuilt self-contained installers are published on the [GitHub Releases](../../
 > xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"
 > ```
 
+## Content Type Hub & Custom Hubs (Catharsis)
+
+Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** without pre-bundling third-party content type libraries:
+
+- **First launch (Official H5P Hub):** H5P Studio connects automatically to `https://api.h5p.org/v1` and loads the catalog of officially published H5P content types. Clicking **Get** or **Update** installs the content type and its dependencies into your local library store (`<app data>/libraries`), where they remain available offline.
+- **Custom Hub ([Catharsis](https://github.com/otacke/catharsis)):** Open **Settings → Libraries** (`Cmd/Ctrl+,`), switch **Content Type Hub** to **Custom Hub (Catharsis)**, enter your Catharsis server URL (e.g. `https://catharsis.example.org`), and click **Sync Hub**. H5P Studio supports Catharsis's `POST /sites`, `POST /content-types` (with site UUID), and `GET /content-types/:machineName` (including `referToOrigin` redirects).
+- **Offline / Local `.h5p` packages:** Switch **Content Type Hub** to **Offline (local only)** at any time, or add/update libraries directly from `.h5p` files in **Settings → Libraries** (or automatically when opening `.h5p` files containing new/updated libraries).
+
 ## Architecture
 
 - **`crates/h5p-core`** — OS-agnostic Rust engine:
   - Declarative H5P Core 1.28 / Editor 1.28 asset manifest (`assets/h5p/core-1.28.toml`)
-  - Layered library store (`libraries-v128` + writable user overlay) with multi-version resolution (`machineName-major.minor`)
+  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + embedded package fallback) with multi-version resolution (`machineName-major.minor`)
+  - Built-in H5P Content Type Hub & Catharsis HTTP client (`hub.rs`, pure-Rust `rustls`)
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support
 - **`crates/h5p-export`** — Native Rust exporter library & CLI (`h5p-export`) for Standalone HTML and SCORM 1.2 `.zip` packages.
 - **`crates/app-tauri`** — Tauri v2 desktop shell for macOS, Windows, and Linux with native menus, dialogs, single-instance handling, and file associations.
-- **`ui/`** — Lightweight TypeScript + Vite frontend (~34 kB JS + ~11 kB CSS) styled in the evoltas / SkillPilot design language (`Montserrat` + `Source Sans Pro`).
+- **`ui/`** — Lightweight TypeScript + Vite frontend (~36 kB JS + ~12 kB CSS) styled in the evoltas / SkillPilot design language (`Montserrat` + `Source Sans Pro`).
 
 ## Building from Source
 
@@ -120,7 +129,7 @@ cargo run --release -p h5p-export -- \
 ## Automated Releases (CI/CD)
 
 - **CI (`.github/workflows/ci.yml`):** Runs UI build, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` on macOS, Linux, and Windows.
-- **Release (`.github/workflows/release.yml`):** Pushing a version tag (e.g. `git tag -a v0.1.0 -m "H5P Studio v0.1.0" && git push origin v0.1.0`) builds and publishes macOS (`.dmg`), Windows (`.exe` + `.msi`), Linux (`.deb` + `.AppImage`), and `SHA256SUMS.txt` to GitHub Releases.
+- **Release (`.github/workflows/release.yml`):** Pushing a version tag (e.g. `git tag -a v0.2.1 -m "H5P Studio v0.2.1" && git push origin v0.2.1`) fetches official H5P Core 1.28 & Editor 1.28 and builds/publishes macOS (`.dmg`), Windows (`.exe` + `.msi`), Linux (`.deb` + `.AppImage`), and `SHA256SUMS.txt` to GitHub Releases.
 
 ## License
 
