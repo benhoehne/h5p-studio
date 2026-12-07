@@ -22,15 +22,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-aarch64
+          - platform: macos-universal
             os: macos-latest
-            bundles: dmg
+            bundles: app,dmg
+            target: universal-apple-darwin
           - platform: windows-x64
             os: windows-latest
             bundles: nsis,msi
+            target: ""
           - platform: linux-x64
             os: ubuntu-22.04
             bundles: deb,appimage
+            target: ""
 
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +65,9 @@ jobs:
         run: |
           rustup toolchain install 1.87.0
           rustup default 1.87.0
+          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
 
       - uses: Swatinem/rust-cache@v2
 
@@ -74,30 +80,49 @@ jobs:
         shell: bash
         run: npm --prefix ui ci
 
-      - name: Build Tauri installers (${{ matrix.bundles }})
+      - name: Build Tauri installers & signed updater artifacts (${{ matrix.bundles }})
         shell: bash
         env:
           CI: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           TAURI_BIN="$(pwd)/ui/node_modules/.bin"
           export PATH="${TAURI_BIN}:${PATH}"
           cd crates/app-tauri
-          tauri build --bundles "${{ matrix.bundles }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+          else
+            tauri build --bundles "${{ matrix.bundles }}"
+          fi
 
-      - name: Collect release artifacts
+      - name: Collect release & updater artifacts
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          find target/release/bundle -maxdepth 2 -type f \( \
+          BUNDLE_ROOT="target/release/bundle"
+          if [ -n "${{ matrix.target }}" ]; then
+            BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
+          fi
+          find "${BUNDLE_ROOT}" -maxdepth 2 -type f \( \
             -name "*.dmg" -o \
+            -name "*.app.tar.gz" -o \
+            -name "*.app.tar.gz.sig" -o \
             -name "*.exe" -o \
+            -name "*.exe.sig" -o \
             -name "*.msi" -o \
+            -name "*.msi.sig" -o \
             -name "*.deb" -o \
-            -name "*.AppImage" \
-          \) ! -name "linuxdeploy*" -exec cp -v {} release-artifacts/ \;
+            -name "*.AppImage" -o \
+            -name "*.AppImage.sig" \
+          \) ! -name "linuxdeploy*" | while IFS= read -r f; do
+            base="$(basename "$f")"
+            # GitHub Releases normalizes spaces to dots; normalize up front so latest.json URLs match verbatim
+            clean="${base// /.}"
+            cp -v "$f" "release-artifacts/${clean}"
+          done
           ls -lh release-artifacts/
 
       - name: Upload platform artifacts
@@ -120,12 +145,58 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate latest.json updater manifest & SHA256SUMS.txt
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          python3 - << 'PY'
+          import datetime, glob, json, os
+
+          tag = os.environ["RELEASE_TAG"]
+          version = tag.lstrip("v")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def find_signed(pattern):
+              matches = sorted(glob.glob(f"dist-artifacts/{pattern}"))
+              for path in matches:
+                  sig_path = f"{path}.sig"
+                  if os.path.isfile(sig_path):
+                      name = os.path.basename(path)
+                      with open(sig_path, "r", encoding="utf-8") as sf:
+                          sig = sf.read().strip()
+                      return {"url": f"{base_url}/{name}", "signature": sig}
+              return None
+
+          platforms = {}
+          mac = find_signed("*.app.tar.gz")
+          if mac:
+              platforms["darwin-aarch64"] = mac
+              platforms["darwin-x86_64"] = mac
+          win = find_signed("*-setup.exe") or find_signed("*.msi")
+          if win:
+              platforms["windows-x86_64"] = win
+          linux = find_signed("*.AppImage")
+          if linux:
+              platforms["linux-x86_64"] = linux
+
+          manifest = {
+              "version": version,
+              "notes": f"H5P Studio {tag}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          with open("dist-artifacts/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print("Generated latest.json with platforms:", sorted(platforms.keys()))
+          PY
+
           cd dist-artifacts
-          sha256sum * > SHA256SUMS.txt
+          sha256sum $(ls -1 | grep -v -E '\.sig$|latest\.json$|SHA256SUMS\.txt$') > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -141,11 +212,12 @@ jobs:
           Lightweight desktop editor, live player, and native SCORM 1.2 / Standalone HTML exporter for **H5P Core 1.28**, by **evoltas GmbH** (MIT License).
 
           ### Highlights
-          - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — content type libraries are **not** bundled and are loaded directly from the official H5P Content Type Hub (`https://api.h5p.org/v1`) on first launch (with one-click installation into your local library store).
-          - Supports custom Content Type Hubs such as **[Catharsis](https://github.com/otacke/catharsis)** or pure **Offline** mode in **Settings → Libraries**.
+          - **macOS Universal** installer (runs natively on both Apple Silicon and Intel Macs) alongside **Windows x64** and **Linux x64**.
+          - **In-App Auto-Updater:** Checks GitHub Releases (`latest.json`) with Ed25519 signature verification (configurable in **Settings → General** or **Check for Updates…**).
+          - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — content type libraries are loaded directly from the official H5P Content Type Hub (`https://api.h5p.org/v1`) or a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub.
 
           ### Installers
-          - **macOS (Apple Silicon):** `.dmg` *(unsigned ad-hoc build — right-click → Open or `xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"` on first launch)*
+          - **macOS (Apple Silicon & Intel Universal):** `_universal.dmg` *(unsigned ad-hoc build — right-click → Open or `xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"` on first launch)*
           - **Windows (x64):** `-setup.exe` (NSIS per-user installer) or `.msi`
           - **Linux (x64):** `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
 

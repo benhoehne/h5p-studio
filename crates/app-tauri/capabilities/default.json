@@ -5,6 +5,8 @@
   "windows": ["main", "doc-*"],
   "permissions": [
     "core:default",
-    "dialog:default"
+    "dialog:default",
+    "process:default",
+    "updater:default"
   ]
 }

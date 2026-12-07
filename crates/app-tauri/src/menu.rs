@@ -3,6 +3,13 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 
 pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Menu<tauri::Wry>> {
+    let app_check_updates = MenuItem::with_id(
+        app,
+        "app_check_updates",
+        "Check for Updates…",
+        true,
+        None::<&str>,
+    )?;
     let app_settings =
         MenuItem::with_id(app, "app_settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
     let app_quit = MenuItem::with_id(
@@ -19,6 +26,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         true,
         &[
             &PredefinedMenuItem::about(app, None, None)?,
+            &app_check_updates,
             &PredefinedMenuItem::separator(app)?,
             &app_settings,
             &PredefinedMenuItem::separator(app)?,
@@ -117,6 +125,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
             &file_export_html,
             &PredefinedMenuItem::separator(app)?,
             &app_settings,
+            &app_check_updates,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, None)?,
             &app_quit,

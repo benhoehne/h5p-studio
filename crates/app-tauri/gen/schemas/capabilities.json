@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capability for H5P Studio document windows","local":true,"windows":["main","doc-*"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"Default capability for H5P Studio document windows","local":true,"windows":["main","doc-*"],"permissions":["core:default","dialog:default","process:default","updater:default"]}}

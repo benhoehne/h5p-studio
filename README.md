@@ -26,9 +26,11 @@ Prebuilt installers are published on the [GitHub Releases](https://github.com/be
 
 | Platform | Installer |
 | --- | --- |
-| **macOS (Apple Silicon)** | `H5P.Studio_<version>_aarch64.dmg` |
+| **macOS (Apple Silicon & Intel Universal)** | `H5P.Studio_<version>_universal.dmg` |
 | **Windows (x64)** | `H5P.Studio_<version>_x64-setup.exe` (NSIS per-user) or `H5P.Studio_<version>_x64_en-US.msi` |
 | **Linux (x64)** | `H5P.Studio_<version>_amd64.AppImage` or `H5P.Studio_<version>_amd64.deb` |
+
+> **Auto-Updates:** H5P Studio checks GitHub Releases (`latest.json`) automatically on startup using Ed25519 signature verification (configurable in **Settings → General**, or trigger manually via **Check for Updates…**).
 
 > **macOS note:** Current macOS builds are ad-hoc signed (not yet Apple-notarized). On first launch, right-click **H5P Studio.app → Open**, or run:
 > ```bash

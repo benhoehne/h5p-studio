@@ -26,6 +26,7 @@ interface AppSettings {
   editorLanguage: string;
   libraryImportPolicy: LibraryImportPolicy;
   hubUrl: string;
+  autoCheckUpdates: boolean;
   splitRatio: number;
 }
 
@@ -57,6 +58,7 @@ let appSettings: AppSettings = {
   editorLanguage: 'auto',
   libraryImportPolicy: 'ask',
   hubUrl: OFFICIAL_HUB_URL,
+  autoCheckUpdates: true,
   splitRatio: 0.5,
 };
 const checkedLibrarySessions = new Set<string>();
@@ -606,6 +608,7 @@ const $setDefaultMode = document.getElementById('set-default-mode') as HTMLSelec
 const $setDefaultWidth = document.getElementById('set-default-width') as HTMLSelectElement;
 const $setDefaultLang = document.getElementById('set-default-lang') as HTMLSelectElement;
 const $setLibPolicy = document.getElementById('set-lib-policy') as HTMLSelectElement;
+const $setAutoUpdates = document.getElementById('set-auto-updates') as HTMLInputElement;
 const $setHubMode = document.getElementById('set-hub-mode') as HTMLSelectElement;
 const $hubCustomRow = document.getElementById('hub-custom-row') as HTMLElement;
 const $setHubUrl = document.getElementById('set-hub-url') as HTMLInputElement;
@@ -760,6 +763,7 @@ function openSettingsDialog(initialTab: 'general' | 'libraries' = 'general') {
   $setDefaultWidth.value = appSettings.editorWidth || '1240px';
   $setDefaultLang.value = appSettings.editorLanguage || 'auto';
   $setLibPolicy.value = appSettings.libraryImportPolicy || 'ask';
+  $setAutoUpdates.checked = appSettings.autoCheckUpdates !== false;
   syncHubControlsFromSettings();
   setSettingsTab(initialTab);
   if (!$settingsDialog.open) {
@@ -877,6 +881,34 @@ async function init() {
     appSettings.libraryImportPolicy = policy;
     void invoke('update_settings', { patch: { libraryImportPolicy: policy } });
     setStatus('Library import behavior updated', 'ok');
+  });
+
+  $setAutoUpdates.addEventListener('change', () => {
+    appSettings.autoCheckUpdates = $setAutoUpdates.checked;
+    void invoke('update_settings', { patch: { autoCheckUpdates: $setAutoUpdates.checked } });
+    setStatus(
+      $setAutoUpdates.checked ? 'Automatic update checks enabled' : 'Automatic update checks disabled',
+      'ok'
+    );
+  });
+
+  async function runUpdateCheck(interactive: boolean) {
+    try {
+      if (interactive) setStatus('Checking for updates…');
+      const res = await invoke<string>('check_for_updates', { interactive });
+      if (interactive) {
+        if (res === 'up-to-date') setStatus('H5P Studio is up to date', 'ok');
+        else if (res === 'deferred') setStatus('Update postponed');
+      }
+    } catch (err) {
+      if (interactive) {
+        setStatus(`Update check failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+      }
+    }
+  }
+
+  document.getElementById('btn-check-updates')?.addEventListener('click', () => {
+    void runUpdateCheck(true);
   });
 
   $setHubMode.addEventListener('change', () => {
@@ -1016,6 +1048,7 @@ async function init() {
   const currentWin = getCurrentWindow();
   await currentWin.listen<string>('menu-action', (event) => {
     switch (event.payload) {
+      case 'app_check_updates': void runUpdateCheck(true); break;
       case 'app_settings': openSettingsDialog('general'); break;
       case 'file_save': void doSave(false); break;
       case 'file_save_as': void doSave(true); break;
@@ -1057,6 +1090,7 @@ async function init() {
       editorLanguage: boot.settings.editorLanguage || 'auto',
       libraryImportPolicy: (boot.settings.libraryImportPolicy as LibraryImportPolicy) || 'ask',
       hubUrl: typeof boot.settings.hubUrl === 'string' ? boot.settings.hubUrl : OFFICIAL_HUB_URL,
+      autoCheckUpdates: boot.settings.autoCheckUpdates !== false,
       splitRatio: boot.settings.splitRatio ?? 0.5,
     };
     $selWidth.value = appSettings.editorWidth;
@@ -1070,6 +1104,12 @@ async function init() {
   }
   setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
   loadSessionFrames(boot.document);
+
+  if (currentWin.label === 'main' && appSettings.autoCheckUpdates) {
+    window.setTimeout(() => {
+      void runUpdateCheck(false);
+    }, 3000);
+  }
 
   // Offer crash recovery for any dirty sessions left from a prior crash
   try {

@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
+use tauri_plugin_updater::UpdaterExt;
 
 pub struct StudioState {
     pub workspace: Arc<WorkspaceManager>,
@@ -182,6 +183,7 @@ pub struct SettingsPatch {
     pub editor_language: Option<String>,
     pub library_import_policy: Option<String>,
     pub hub_url: Option<String>,
+    pub auto_check_updates: Option<bool>,
     pub split_ratio: Option<f64>,
 }
 
@@ -216,6 +218,9 @@ pub fn update_settings(
             .set_hub_config(Some(&raw_hub), Some(s.hub_site_uuid.clone()))
             .map_err(|e| e.to_string())?;
         s.hub_url = cfg.base_url.unwrap_or_default();
+    }
+    if let Some(auto) = patch.auto_check_updates {
+        s.auto_check_updates = auto;
     }
     if let Some(r) = patch.split_ratio {
         if (0.2..=0.8).contains(&r) {
@@ -976,6 +981,82 @@ pub async fn sync_hub_registry(state: State<'_, StudioState>) -> Result<usize, S
         }
     }
     Ok(count)
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    window: WebviewWindow,
+    interactive: bool,
+) -> Result<String, String> {
+    let current_ver = app.package_info().version.to_string();
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            if interactive {
+                return Err(format!("Updater unavailable: {e}"));
+            }
+            return Ok("unavailable".into());
+        }
+    };
+
+    let update = match updater.check().await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            if interactive {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                app.dialog()
+                    .message(format!("H5P Studio v{current_ver} is up to date."))
+                    .title("No Updates Available")
+                    .kind(MessageDialogKind::Info)
+                    .parent(&window)
+                    .buttons(MessageDialogButtons::Ok)
+                    .show_with_result(move |_| {
+                        let _ = tx.send(());
+                    });
+                let _ = rx.await;
+            }
+            return Ok("up-to-date".into());
+        }
+        Err(e) => {
+            tracing::info!("Update check skipped or failed: {e}");
+            if interactive {
+                return Err(format!("Could not check for updates: {e}"));
+            }
+            return Ok("offline".into());
+        }
+    };
+
+    let next_ver = update.version.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!(
+            "H5P Studio v{next_ver} is available (currently installed: v{current_ver}).\n\nDownload and install the update now? H5P Studio will restart automatically."
+        ))
+        .title("Update Available")
+        .kind(MessageDialogKind::Info)
+        .parent(&window)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Update & Restart".into(),
+            "Later".into(),
+        ))
+        .show_with_result(move |res| {
+            let _ = tx.send(res);
+        });
+    let res = rx
+        .await
+        .map_err(|_| "Update prompt closed unexpectedly".to_string())?;
+    let confirmed = matches!(res, MessageDialogResult::Ok | MessageDialogResult::Yes)
+        || matches!(&res, MessageDialogResult::Custom(s) if s == "Update & Restart");
+    if !confirmed {
+        return Ok("deferred".into());
+    }
+
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("Failed to install update v{next_ver}: {e}"))?;
+    app.restart();
 }
 
 #[cfg(test)]

@@ -71,6 +71,8 @@ fn main() {
             },
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let mut extra_paths = Vec::new();
             if let Ok(res_dir) = app.path().resource_dir() {
@@ -306,6 +308,7 @@ fn main() {
             commands::add_libraries_from_dialog,
             commands::delete_installed_library,
             commands::sync_hub_registry,
+            commands::check_for_updates,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build H5P Studio app");
