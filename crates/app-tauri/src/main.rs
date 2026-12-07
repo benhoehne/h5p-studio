@@ -32,6 +32,7 @@ fn main() {
     let pending_open_files = Arc::new(Mutex::new(initial_files));
     let pending_for_si = pending_open_files.clone();
     let pending_for_setup = pending_open_files.clone();
+    #[cfg(target_os = "macos")]
     let pending_for_run = pending_open_files.clone();
 
     let app = tauri::Builder::default()
