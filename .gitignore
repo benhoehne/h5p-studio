@@ -15,5 +15,6 @@ assets/h5p/libraries-v128
 .DS_Store
 *.swp
 .idea
+plan/
 test_files
 tests/fixtures/
