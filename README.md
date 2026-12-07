@@ -58,13 +58,29 @@ Prebuilt self-contained installers are published on the [GitHub Releases](../../
 
 ### Populate H5P Core 1.28 Assets
 
-The bundled H5P Core 1.28 runtime, editor, and libraries are gitignored (`assets/h5p/{core,editor,libraries-v128}`). Populate them via the scripts in `scripts/` (or set `H5P_STUDIO_ASSETS_DIR`):
+The bundled H5P Core 1.28 runtime, editor, and libraries are gitignored (`assets/h5p/{core,editor,libraries-v128}`).
+
+**Option A — One-command download (recommended):**
 
 ```bash
-./scripts/fetch-h5p-core.sh
-./scripts/sync-libraries-v128.sh
-./scripts/sync-fixtures.sh
+# Downloads and SHA-256 verifies the pinned Core 1.28 runtime, editor, and libraries bundle
+./scripts/fetch-assets-v128.sh
 ```
+
+**Option B — Assemble manually from upstream / local libraries:**
+
+```bash
+# Fetch official H5P Core 1.28.0 + Editor 1.28.2 from GitHub
+./scripts/fetch-h5p-core.sh
+
+# Sync a local directory of H5P Core 1.28 libraries (folders containing library.json)
+./scripts/sync-libraries-v128.sh /path/to/libraries-v128
+
+# Optional: copy local .h5p packages into tests/fixtures/ for --include-ignored tests
+./scripts/sync-fixtures.sh /path/to/h5p-fixtures
+```
+
+You can also point H5P Studio at an existing asset directory without copying via `H5P_STUDIO_ASSETS_DIR=/path/to/assets/h5p`.
 
 ### Test, Run, and Bundle
 

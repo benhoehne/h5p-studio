@@ -1,12 +1,12 @@
 # Native Rust Exporter Design (`crates/h5p-export`)
 
 **Work Package:** `WP-30` (Design only — no exporter code written until owner accepts or adjusts this design)
-**Reference implementation:** `/Volumes/LUCARIO/Github/h5p-export-cli` (read-only analysis + reference run on 4 local fixtures)
+**Reference implementation:** `h5p-export-cli` (read-only analysis + reference run on 4 Core 1.28 fixtures)
 **Scope decision (`Q3`):** SCORM 1.2 + stand-alone HTML only (no SCORM 2004). Core 1.28 only (no Core 1.27 legacy mode).
 
 Every factual statement in this document is marked with one of three provenance tags:
-- **`[read from code]`** — verified directly in `/Volumes/LUCARIO/Github/h5p-export-cli` source, templates, `vendor/`, or installed `@lumieducation/h5p-html-exporter` / `simple-scorm-packager` code.
-- **`[observed in reference output]`** — observed by running `node /Volumes/LUCARIO/Github/h5p-export-cli/build/src/cli.js --input <copy of 4 fixtures> --output <temp> --format both --core 1.28`.
+- **`[read from code]`** — verified directly in `h5p-export-cli` source, templates, `vendor/`, or installed `@lumieducation/h5p-html-exporter` / `simple-scorm-packager` code.
+- **`[observed in reference output]`** — observed by running `h5p-export-cli --input <4 fixtures> --output <temp> --format both --core 1.28`.
 - **`[assumed]`** — design assumption or recommendation not directly proven by the reference run.
 
 ---
