@@ -125,6 +125,7 @@ pub fn build_router(
         .route("/h5p/tmp/{session_id}/{*file_path}", get(serve_tmp_file))
         .nest_service("/h5p/core", ServeDir::new(core_dir))
         .nest_service("/h5p/editor", ServeDir::new(editor_dir))
+        .layer(middleware::from_fn(cache_immutable_h5p_assets))
         .with_state(state);
 
     Router::new()
@@ -133,6 +134,19 @@ pub fn build_router(
         .layer(middleware::from_fn_with_state(expected_host, check_host))
         .layer(middleware::from_fn(log_error_responses))
         .layer(trace)
+}
+
+async fn cache_immutable_h5p_assets(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let is_immutable_static = path.contains("/h5p/core/") || path.contains("/h5p/editor/");
+    let mut res = next.run(req).await;
+    if is_immutable_static && res.status().is_success() {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400, immutable"),
+        );
+    }
+    res
 }
 
 async fn check_host(
@@ -233,7 +247,7 @@ async fn serve_library_file(
             LibraryStore::resolve(&s.library_view, &lib_id)
                 .and_then(|lib| lib.safe_file_path(file_path).ok())
         };
-        return serve_file_with_ranges(resolved_path, req).await;
+        return serve_file_with_ranges(resolved_path, req, true).await;
     }
 
     let Some(lib_id) = LibraryId::parse(&first) else {
@@ -242,7 +256,7 @@ async fn serve_library_file(
     let view = state.workspace.libraries().prepared_view(LibrarySet::V128);
     let resolved_path =
         LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(&rest).ok());
-    serve_file_with_ranges(resolved_path, req).await
+    serve_file_with_ranges(resolved_path, req, true).await
 }
 
 async fn serve_content_file(
@@ -267,7 +281,7 @@ async fn serve_content_file(
             fallback.is_file().then_some(fallback)
         }
     };
-    serve_file_with_ranges(resolved, req).await
+    serve_file_with_ranges(resolved, req, false).await
 }
 
 async fn serve_tmp_file(
@@ -292,17 +306,21 @@ async fn serve_tmp_file(
             fallback.is_file().then_some(fallback)
         }
     };
-    serve_file_with_ranges(resolved, req).await
+    serve_file_with_ranges(resolved, req, false).await
 }
 
-async fn serve_file_with_ranges(path: Option<PathBuf>, req: Request) -> Response {
+async fn serve_file_with_ranges(path: Option<PathBuf>, req: Request, immutable: bool) -> Response {
     let Some(path) = path else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let cache_hdr = if immutable {
+        HeaderValue::from_static("public, max-age=86400, immutable")
+    } else {
+        HeaderValue::from_static("no-cache")
+    };
     match ServeFile::new(path).oneshot(req).await {
         Ok(mut res) => {
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            res.headers_mut().insert(header::CACHE_CONTROL, cache_hdr);
             res.map(Body::new)
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

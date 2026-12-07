@@ -88,6 +88,10 @@ fn main() {
                 .as_ref()
                 .map(|d| d.join("settings.json"))
                 .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-settings.json"));
+            let hub_cache_path = app_data_dir
+                .as_ref()
+                .map(|d| d.join("hub-cache.json"))
+                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-hub-cache.json"));
 
             let mut loaded_settings = AppSettings::load_or_default(&settings_path);
             let recents = loaded_settings.prune_missing_recents();
@@ -114,6 +118,7 @@ fn main() {
             ) {
                 tracing::warn!("Invalid hub_url in settings.json (falling back to offline): {e}");
             }
+            workspace.set_hub_cache_path(hub_cache_path);
 
             let recoverable = workspace.scan_and_prune_recoverable().unwrap_or_else(|e| {
                 tracing::warn!("Failed scanning recoverable workspaces: {e}");
@@ -146,8 +151,8 @@ fn main() {
                 settings: Mutex::new(loaded_settings),
             });
 
-            // Non-blocking background Hub catalog sync on startup (offline-safe).
-            if workspace.hub_config().base_url.is_some() {
+            // Non-blocking background Hub catalog sync on startup when cache is missing or stale (offline-safe).
+            if workspace.hub_config().base_url.is_some() && !workspace.hub_cache_is_fresh() {
                 let handle_bg = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Some(state) = handle_bg.try_state::<StudioState>() {

@@ -2,12 +2,55 @@ use crate::error::{H5pError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 pub const OFFICIAL_HUB_URL: &str = "https://api.h5p.org/v1";
+pub const HUB_CACHE_TTL_MS: u64 = 6 * 60 * 60 * 1000; // 6 hours
 const MAX_HUB_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubDiskCache {
+    pub base_url: String,
+    pub fetched_at_ms: u64,
+    pub content_types: Vec<HubContentType>,
+}
+
+impl HubDiskCache {
+    pub fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    pub fn is_fresh(&self, expected_base_url: &str) -> bool {
+        self.base_url == expected_base_url
+            && Self::now_ms().saturating_sub(self.fetched_at_ms) < HUB_CACHE_TTL_MS
+    }
+
+    pub fn load(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!("json.{}.tmp", Uuid::new_v4().simple()));
+        let bytes = serde_json::to_vec(self)?;
+        std::fs::write(&tmp, &bytes)?;
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -157,53 +200,76 @@ pub fn validate_machine_name(machine_name: &str) -> Result<&str> {
     Ok(s)
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+fn shared_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
         .user_agent(concat!("H5P-Studio/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::limited(8))
         .build()
-        .map_err(|e| H5pError::InvalidPackage(format!("HTTP client error: {e}")))
+        .map_err(|e| H5pError::InvalidPackage(format!("HTTP client error: {e}")))?;
+    Ok(CLIENT.get_or_init(|| built))
 }
 
 /// Fetches the content-type registry from an official H5P Hub or Catharsis server.
-/// Returns `(site_uuid, content_types)`.
+/// Uses a local UUID v4 directly (skipping the slow `/sites` RTT on both `api.h5p.org`
+/// and Catharsis), falling back to `POST /sites` only if `/content-types` rejects the UUID.
 pub async fn fetch_hub_registry(
     base_url: &str,
     existing_uuid: &str,
 ) -> Result<(String, Vec<HubContentType>)> {
-    let client = build_http_client(20)?;
+    let client = shared_http_client()?;
     let base = base_url.trim_end_matches('/');
 
-    // Ensure a valid UUID (try POST /sites once if none stored; fall back to local v4 UUID).
-    let site_uuid = if Uuid::parse_str(existing_uuid.trim()).is_ok() {
+    let mut site_uuid = if Uuid::parse_str(existing_uuid.trim()).is_ok() {
         existing_uuid.trim().to_string()
     } else {
-        let registered = client
-            .post(format!("{base}/sites"))
-            .send()
-            .await
-            .ok()
-            .filter(|r| r.status().is_success());
-        let remote_uuid = match registered {
-            Some(resp) => resp
-                .json::<SiteRegisterResponse>()
-                .await
-                .ok()
-                .and_then(|s| s.uuid)
-                .filter(|u| Uuid::parse_str(u).is_ok()),
-            None => None,
-        };
-        remote_uuid.unwrap_or_else(|| Uuid::new_v4().to_string())
+        Uuid::new_v4().to_string()
     };
 
     let url = format!("{base}/content-types");
-    let resp = client
+    let mut resp = client
         .post(&url)
+        .timeout(Duration::from_secs(15))
         .form(&[("uuid", site_uuid.as_str())])
         .send()
         .await
         .map_err(|e| H5pError::InvalidPackage(format!("Failed to reach Hub `{url}`: {e}")))?;
+
+    // Fallback: if a custom Hub strictly requires prior POST /sites registration, register & retry once.
+    if matches!(resp.status().as_u16(), 400 | 401 | 403) {
+        if let Ok(reg_resp) = client
+            .post(format!("{base}/sites"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if reg_resp.status().is_success() {
+                if let Some(remote_uuid) = reg_resp
+                    .json::<SiteRegisterResponse>()
+                    .await
+                    .ok()
+                    .and_then(|s| s.uuid)
+                    .filter(|u| Uuid::parse_str(u).is_ok())
+                {
+                    site_uuid = remote_uuid;
+                    resp = client
+                        .post(&url)
+                        .timeout(Duration::from_secs(15))
+                        .form(&[("uuid", site_uuid.as_str())])
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            H5pError::InvalidPackage(format!("Failed to reach Hub `{url}`: {e}"))
+                        })?;
+                }
+            }
+        }
+    }
 
     if !resp.status().is_success() {
         return Err(H5pError::InvalidPackage(format!(
@@ -226,7 +292,7 @@ pub async fn download_hub_package(
     dst_path: &Path,
 ) -> Result<()> {
     let clean_name = validate_machine_name(machine_name)?;
-    let client = build_http_client(90)?;
+    let client = shared_http_client()?;
     let url = format!(
         "{}/content-types/{clean_name}",
         base_url.trim_end_matches('/')

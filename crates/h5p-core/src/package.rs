@@ -65,6 +65,9 @@ pub fn extract_h5p_package_with_limits(
     fs::create_dir_all(&embedded_libs_dir)?;
 
     let mut total_bytes: u64 = 0;
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    created_dirs.insert(content_dir.clone());
+    created_dirs.insert(embedded_libs_dir.clone());
 
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
@@ -94,16 +97,23 @@ pub fn extract_h5p_package_with_limits(
         };
 
         if entry.is_dir() {
-            fs::create_dir_all(&target)?;
+            if created_dirs.insert(target.clone()) {
+                fs::create_dir_all(&target)?;
+            }
         } else {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+                if !created_dirs.contains(parent) {
+                    fs::create_dir_all(parent)?;
+                    created_dirs.insert(parent.to_path_buf());
+                }
             }
-            let mut out = File::create(&target)?;
+            let out_file = File::create(&target)?;
+            let mut out = io::BufWriter::with_capacity(64 * 1024, out_file);
             let remaining_total = limits.max_total_bytes.saturating_sub(total_bytes);
             let max_this_entry = limits.max_file_bytes.min(remaining_total);
             let mut limited = entry.take(max_this_entry.saturating_add(1));
             let written = io::copy(&mut limited, &mut out)?;
+            out.flush()?;
             if written > limits.max_file_bytes {
                 return Err(H5pError::InvalidPackage(format!(
                     "Archive entry `{}` exceeds per-file limit of {} bytes",

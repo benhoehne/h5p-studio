@@ -40,10 +40,18 @@ pub async fn handle_get_ajax(
             .into_response();
     };
     let action = q.action.as_deref().unwrap_or("");
-    let view = Arc::clone(&session_arc.read().library_view);
+    let (view, has_main_library) = {
+        let s = session_arc.read();
+        (
+            Arc::clone(&s.library_view),
+            !s.h5p_json.main_library.is_empty(),
+        )
+    };
 
     match action {
-        "content-type-cache" => handle_content_type_cache(state, session_id, view).await,
+        "content-type-cache" => {
+            handle_content_type_cache(state, session_id, view, has_main_library).await
+        }
         "content-hub-metadata-cache" => Json(json!({
             "success": true,
             "data": { "levels": [], "disciplines": [], "languages": [], "licenses": [] }
@@ -188,8 +196,14 @@ async fn handle_content_type_cache(
     state: AppState,
     session_id: String,
     view: Arc<HashMap<LibraryId, InstalledLibrary>>,
+    has_main_library: bool,
 ) -> Response {
-    state.workspace.ensure_hub_registry_loaded().await;
+    // Only wait for a cold remote Hub fetch when opening a blank document (Hub browser).
+    // Existing `.h5p` documents already know their mainLibrary and must open immediately
+    // without blocking on remote network I/O!
+    if !has_main_library {
+        state.workspace.ensure_hub_registry_loaded().await;
+    }
     let body = tokio::task::spawn_blocking(move || {
         build_content_type_cache_json(&state, &session_id, &view)
     })
@@ -224,6 +238,22 @@ async fn handle_get_library(
     let lang = q.language.unwrap_or_else(|| "en".to_string());
     let default_lang = q.default_language;
 
+    let cache_key = format!(
+        "{session_id}:{}:{lang}:{}",
+        req_id.folder_name(),
+        default_lang.as_deref().unwrap_or("")
+    );
+    if let Some(cached) = state.workspace.get_cached_library_meta(&cache_key) {
+        let mut res = Json(cached).into_response();
+        res.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, max-age=60"),
+        );
+        return res;
+    }
+
+    let state_for_cache = state.clone();
+    let cache_key_store = cache_key.clone();
     let result = tokio::task::spawn_blocking(move || {
         let Some(lib) = LibraryStore::resolve(&view, &req_id) else {
             return Err((
@@ -307,7 +337,17 @@ async fn handle_get_library(
     .await;
 
     match result {
-        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Ok(val)) => {
+            state_for_cache
+                .workspace
+                .insert_cached_library_meta(cache_key_store, val.clone());
+            let mut res = Json(val).into_response();
+            res.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, max-age=60"),
+            );
+            res
+        }
         Ok(Err((status, err_json))) => (status, Json(err_json)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

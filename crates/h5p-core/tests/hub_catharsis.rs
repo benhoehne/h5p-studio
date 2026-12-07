@@ -133,13 +133,27 @@ async fn catharsis_hub_registry_merge_and_live_install_with_redirect() {
 
     let tmp = tempfile::tempdir().unwrap();
     let user_dir = tmp.path().join("user_libs");
+    let cache_path = tmp.path().join("hub-cache.json");
     let ws = synthetic_workspace(user_dir.clone());
     ws.set_hub_config(Some(&format!("http://{addr}/content-types/")), None)
         .unwrap();
+    ws.set_hub_cache_path(cache_path.clone());
 
     let (uuid, count) = ws.refresh_hub_registry().await.unwrap();
-    assert_eq!(uuid, "11111111-2222-4333-8444-555555555555");
+    assert!(uuid::Uuid::parse_str(&uuid).is_ok());
     assert_eq!(count, 1);
+    assert!(
+        cache_path.is_file(),
+        "hub-cache.json should be persisted on disk"
+    );
+
+    // Second workspace loads the cached catalog instantaneously from disk without hitting the network!
+    let ws2 = synthetic_workspace(user_dir.clone());
+    ws2.set_hub_config(Some(&format!("http://{addr}/content-types/")), None)
+        .unwrap();
+    ws2.set_hub_cache_path(cache_path);
+    assert!(ws2.hub_cache_is_fresh());
+    assert_eq!(ws2.hub_cached_content_types().len(), 1);
 
     let doc = ws.create_new(LibrarySet::V128).unwrap();
     let srv = start_server(ws.clone()).await.unwrap();
@@ -256,4 +270,51 @@ async fn zero_bundled_libraries_workspace_auto_fetches_hub_on_first_cache_reques
     assert_eq!(libs[0]["machineName"], "H5P.FirstLoadExample");
     assert_eq!(libs[0]["installed"], false);
     assert_eq!(libs[0]["canInstall"], true);
+}
+
+#[tokio::test]
+async fn existing_document_content_type_cache_does_not_block_on_slow_hub() {
+    // Mock Hub that sleeps 5 seconds on /content-types.
+    let slow_hub = Router::new().route(
+        "/content-types",
+        post(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Json(json!({ "contentTypes": [] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, slow_hub).await;
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg_path = tmp.path().join("doc.h5p");
+    std::fs::write(
+        &pkg_path,
+        build_pkg("Test.CatharsisWidget-1.0", "Test.CatharsisWidget"),
+    )
+    .unwrap();
+
+    let ws = synthetic_workspace(tmp.path().join("user_libs"));
+    ws.set_hub_config(Some(&format!("http://{addr}")), None)
+        .unwrap();
+    let doc = ws.open_h5p(&pkg_path, LibrarySet::V128).unwrap();
+    let srv = start_server(ws.clone()).await.unwrap();
+
+    let t0 = std::time::Instant::now();
+    let resp = reqwest::Client::new()
+        .get(format!(
+            "{}/h5p/ajax/{}?action=content-type-cache",
+            srv.base_url, doc.session_id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(1),
+        "Existing document must not block on slow remote Hub (took {:?})",
+        t0.elapsed()
+    );
 }

@@ -1,6 +1,7 @@
 use crate::error::{H5pError, Result};
 use crate::hub::{
     download_hub_package, fetch_hub_registry, normalize_hub_base_url, HubConfig, HubContentType,
+    HubDiskCache,
 };
 use crate::libraries::{scan_dir, InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
@@ -164,7 +165,10 @@ pub struct WorkspaceManager {
     sessions: RwLock<HashMap<Uuid, Arc<RwLock<DocumentSession>>>>,
     hub_config: RwLock<HubConfig>,
     hub_cache: RwLock<Vec<HubContentType>>,
+    hub_cache_path: RwLock<Option<PathBuf>>,
+    hub_cache_fetched_at_ms: RwLock<u64>,
     hub_sync_lock: AsyncMutex<()>,
+    library_meta_cache: RwLock<HashMap<String, Value>>,
 }
 
 impl WorkspaceManager {
@@ -183,7 +187,10 @@ impl WorkspaceManager {
             sessions: RwLock::new(HashMap::new()),
             hub_config: RwLock::new(HubConfig::default()),
             hub_cache: RwLock::new(Vec::new()),
+            hub_cache_path: RwLock::new(None),
+            hub_cache_fetched_at_ms: RwLock::new(0),
             hub_sync_lock: AsyncMutex::new(()),
+            library_meta_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -203,8 +210,51 @@ impl WorkspaceManager {
             sessions: RwLock::new(HashMap::new()),
             hub_config: RwLock::new(HubConfig::default()),
             hub_cache: RwLock::new(Vec::new()),
+            hub_cache_path: RwLock::new(None),
+            hub_cache_fetched_at_ms: RwLock::new(0),
             hub_sync_lock: AsyncMutex::new(()),
+            library_meta_cache: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// Configures a persistent disk cache file (e.g. `<app data>/hub-cache.json`) so subsequent
+    /// launches populate `content-type-cache` instantaneously without waiting on the network.
+    pub fn set_hub_cache_path(&self, path: PathBuf) {
+        *self.hub_cache_path.write() = Some(path.clone());
+        let expected_url = self.hub_config().base_url;
+        if let (Some(url), Some(disk)) = (expected_url, HubDiskCache::load(&path)) {
+            if disk.base_url == url && !disk.content_types.is_empty() {
+                *self.hub_cache.write() = disk.content_types;
+                *self.hub_cache_fetched_at_ms.write() = disk.fetched_at_ms;
+            }
+        }
+    }
+
+    pub fn hub_cache_is_fresh(&self) -> bool {
+        let Some(url) = self.hub_config().base_url else {
+            return true;
+        };
+        let fetched = *self.hub_cache_fetched_at_ms.read();
+        let has_items = !self.hub_cache.read().is_empty();
+        has_items
+            && HubDiskCache {
+                base_url: url.clone(),
+                fetched_at_ms: fetched,
+                content_types: Vec::new(),
+            }
+            .is_fresh(&url)
+    }
+
+    pub fn get_cached_library_meta(&self, key: &str) -> Option<Value> {
+        self.library_meta_cache.read().get(key).cloned()
+    }
+
+    pub fn insert_cached_library_meta(&self, key: String, val: Value) {
+        let mut cache = self.library_meta_cache.write();
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(key, val);
     }
 
     pub fn hub_config(&self) -> HubConfig {
@@ -235,8 +285,34 @@ impl WorkspaceManager {
         }
         if url_changed {
             self.hub_cache.write().clear();
+            *self.hub_cache_fetched_at_ms.write() = 0;
+            if let (Some(url), Some(path)) =
+                (cfg.base_url.as_ref(), self.hub_cache_path.read().as_ref())
+            {
+                if let Some(disk) = HubDiskCache::load(path) {
+                    if disk.base_url == *url && !disk.content_types.is_empty() {
+                        *self.hub_cache.write() = disk.content_types;
+                        *self.hub_cache_fetched_at_ms.write() = disk.fetched_at_ms;
+                    }
+                }
+            }
         }
         Ok(cfg.clone())
+    }
+
+    fn persist_hub_cache(&self, base_url: &str, items: &[HubContentType]) {
+        let now = HubDiskCache::now_ms();
+        *self.hub_cache_fetched_at_ms.write() = now;
+        if let Some(path) = self.hub_cache_path.read().clone() {
+            let disk = HubDiskCache {
+                base_url: base_url.to_string(),
+                fetched_at_ms: now,
+                content_types: items.to_vec(),
+            };
+            if let Err(e) = disk.save_atomic(&path) {
+                tracing::warn!("Failed persisting hub-cache.json: {e}");
+            }
+        }
     }
 
     /// Fetches the content-type catalog from the configured Hub (official or Catharsis) and caches it.
@@ -246,11 +322,13 @@ impl WorkspaceManager {
         let cfg = self.hub_config();
         let Some(base_url) = cfg.base_url else {
             self.hub_cache.write().clear();
+            *self.hub_cache_fetched_at_ms.write() = 0;
             return Ok((cfg.site_uuid, 0));
         };
         let (resolved_uuid, items) = fetch_hub_registry(&base_url, &cfg.site_uuid).await?;
         let count = items.len();
         self.hub_config.write().site_uuid = resolved_uuid.clone();
+        self.persist_hub_cache(&base_url, &items);
         *self.hub_cache.write() = items;
         Ok((resolved_uuid, count))
     }
@@ -274,6 +352,7 @@ impl WorkspaceManager {
             Ok((resolved_uuid, items)) => {
                 tracing::info!(count = items.len(), hub = %base_url, "Loaded Content Type Hub catalog on first request");
                 self.hub_config.write().site_uuid = resolved_uuid;
+                self.persist_hub_cache(&base_url, &items);
                 *self.hub_cache.write() = items;
             }
             Err(e) => {
@@ -305,6 +384,7 @@ impl WorkspaceManager {
     pub fn rescan_libraries(&self) -> Result<()> {
         let fresh = Arc::new(LibraryStore::scan(&self.assets)?);
         *self.libraries.write() = Arc::clone(&fresh);
+        self.library_meta_cache.write().clear();
         let session_arcs: Vec<Arc<RwLock<DocumentSession>>> =
             self.sessions.read().values().cloned().collect();
         for arc in session_arcs {
