@@ -30,7 +30,20 @@
     "publisher": "evoltas GmbH",
     "copyright": "Copyright (c) 2026 evoltas GmbH",
     "license": "MIT",
-    "targets": ["app", "dmg"],
+    "category": "Education",
+    "shortDescription": "Offline desktop editor, player, and SCORM 1.2 / HTML exporter for H5P Core 1.28.",
+    "longDescription": "H5P Studio is a fast native desktop editor, live player, and SCORM 1.2 / Standalone HTML exporter for H5P Core 1.28 packages by evoltas GmbH.",
+    "targets": "all",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

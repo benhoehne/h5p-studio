@@ -669,9 +669,19 @@ pub fn open_external_url(url: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to open browser: {e}"))?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = safe_url;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", safe_url])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
     }
     Ok(())
 }

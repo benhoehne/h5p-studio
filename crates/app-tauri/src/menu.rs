@@ -12,6 +12,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         true,
         Some("CmdOrCtrl+Q"),
     )?;
+    #[cfg(target_os = "macos")]
     let app_menu = Submenu::with_items(
         app,
         "H5P Studio",
@@ -80,6 +81,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         true,
         Some("CmdOrCtrl+Shift+E"),
     )?;
+    #[cfg(target_os = "macos")]
     let file_menu = Submenu::with_items(
         app,
         "File",
@@ -96,6 +98,28 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
             &file_export_html,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &file_new,
+            &file_open,
+            &recent_submenu,
+            &PredefinedMenuItem::separator(app)?,
+            &file_save,
+            &file_save_as,
+            &PredefinedMenuItem::separator(app)?,
+            &file_export_scorm,
+            &file_export_html,
+            &PredefinedMenuItem::separator(app)?,
+            &app_settings,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+            &app_quit,
         ],
     )?;
 
@@ -136,8 +160,11 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         ],
     )?;
 
-    Menu::with_items(
+    #[cfg(target_os = "macos")]
+    return Menu::with_items(
         app,
         &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu],
-    )
+    );
+    #[cfg(not(target_os = "macos"))]
+    return Menu::with_items(app, &[&file_menu, &edit_menu, &view_menu, &window_menu]);
 }

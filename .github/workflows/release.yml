@@ -1,0 +1,174 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  ASSETS_RELEASE_TAG: assets-v128
+  ASSETS_ARCHIVE_NAME: h5p-assets-v128.tar.gz
+  ASSETS_SHA256: 1154e3f67b5ae734bfa9959413bebf286e4c94ce13367e08c0aa2ccba8961deb
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-aarch64
+            os: macos-latest
+            bundles: dmg
+          - platform: windows-x64
+            os: windows-latest
+            bundles: nsis,msi
+          - platform: linux-x64
+            os: ubuntu-22.04
+            bundles: deb,appimage
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GTK / WebKit2GTK / AppImage dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            libxml2-utils \
+            file
+
+      - name: Download and verify H5P Core 1.28 assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${ASSETS_RELEASE_TAG}" --pattern "${ASSETS_ARCHIVE_NAME}" --dir /tmp --clobber
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL=$(sha256sum "/tmp/${ASSETS_ARCHIVE_NAME}" | awk '{print $1}')
+          else
+            ACTUAL=$(shasum -a 256 "/tmp/${ASSETS_ARCHIVE_NAME}" | awk '{print $1}')
+          fi
+          if [ "${ACTUAL}" != "${ASSETS_SHA256}" ]; then
+            echo "Checksum mismatch for ${ASSETS_ARCHIVE_NAME}: expected ${ASSETS_SHA256}, got ${ACTUAL}" >&2
+            exit 1
+          fi
+          tar -xzf "/tmp/${ASSETS_ARCHIVE_NAME}"
+          rm -f "/tmp/${ASSETS_ARCHIVE_NAME}"
+          test -d assets/h5p/core && test -d assets/h5p/editor && test -d assets/h5p/libraries-v128
+
+      - name: Install Rust 1.87.0
+        shell: bash
+        run: |
+          rustup toolchain install 1.87.0
+          rustup default 1.87.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install UI dependencies
+        shell: bash
+        run: npm --prefix ui ci
+
+      - name: Build Tauri installers (${{ matrix.bundles }})
+        shell: bash
+        env:
+          CI: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          TAURI_BIN="$(pwd)/ui/node_modules/.bin"
+          export PATH="${TAURI_BIN}:${PATH}"
+          cd crates/app-tauri
+          tauri build --bundles "${{ matrix.bundles }}"
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          find target/release/bundle -type f \( \
+            -name "*.dmg" -o \
+            -name "*.exe" -o \
+            -name "*.msi" -o \
+            -name "*.deb" -o \
+            -name "*.AppImage" \
+          \) -exec cp -v {} release-artifacts/ \;
+          ls -lh release-artifacts/
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.platform }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<'EOF'
+          ## H5P Studio
+
+          Self-contained offline desktop editor, live player, and native SCORM 1.2 / Standalone HTML exporter for **H5P Core 1.28**, by **evoltas GmbH** (MIT License).
+
+          ### Installers
+          - **macOS (Apple Silicon):** `.dmg` *(unsigned ad-hoc build — right-click → Open or `xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"` on first launch)*
+          - **Windows (x64):** `-setup.exe` (NSIS per-user installer) or `.msi`
+          - **Linux (x64):** `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
+
+          Verify downloads against `SHA256SUMS.txt`.
+          EOF
+          )
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" dist-artifacts/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" dist-artifacts/* \
+              --title "H5P Studio ${RELEASE_TAG}" \
+              --notes "${NOTES}"
+          fi

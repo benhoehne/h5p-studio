@@ -2,19 +2,47 @@ name: CI
 
 on:
   push:
+    branches: ["main", "**"]
   pull_request:
 
 jobs:
   check:
-    name: Format, Lint, Build, and Test (macOS Apple Silicon)
-    runs-on: macos-latest
+    name: Build & Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-latest
+          - name: Linux x64
+            os: ubuntu-22.04
+          - name: Windows x64
+            os: windows-latest
+
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Linux GTK / WebKit2GTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            libxml2-utils
+
       - name: Install Rust 1.87.0 with rustfmt and clippy
+        shell: bash
         run: |
           rustup toolchain install 1.87.0 --component rustfmt --component clippy
           rustup default 1.87.0
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -22,15 +50,25 @@ jobs:
           node-version: "22"
 
       - name: Install and build UI
+        shell: bash
         run: |
           npm --prefix ui ci
           npm --prefix ui run build
 
+      - name: Create placeholder H5P asset directories for Tauri build script
+        shell: bash
+        run: mkdir -p assets/h5p/core assets/h5p/editor assets/h5p/libraries-v128
+
       - name: Check Rust formatting
+        if: runner.os == 'Linux'
+        shell: bash
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
+        shell: bash
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run h5p-core offline tests
-        run: cargo test -p h5p-core
+      - name: Run workspace offline tests
+        shell: bash
+        run: cargo test --workspace
+

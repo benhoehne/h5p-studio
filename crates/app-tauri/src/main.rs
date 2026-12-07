@@ -22,7 +22,12 @@ fn main() {
     let initial_files: VecDeque<PathBuf> = std::env::args()
         .skip(1)
         .map(PathBuf::from)
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("h5p"))
+                && p.is_file()
+        })
         .collect();
     let pending_open_files = Arc::new(Mutex::new(initial_files));
     let pending_for_si = pending_open_files.clone();
@@ -37,7 +42,10 @@ fn main() {
                     .skip(1)
                     .map(PathBuf::from)
                     .filter(|p| {
-                        p.extension().and_then(|e| e.to_str()) == Some("h5p") && p.is_file()
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("h5p"))
+                            && p.is_file()
                     })
                     .collect();
                 if paths.is_empty() {
