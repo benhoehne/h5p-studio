@@ -1,6 +1,9 @@
 pub mod brand;
 pub mod bundle;
 pub mod css;
+pub mod scorm;
+
+pub use scorm::{export_scorm12, export_session_scorm12};
 
 use crate::bundle::{build_export_bundle, TemplateKind};
 use h5p_core::libraries::InstalledLibrary;
