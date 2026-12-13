@@ -76,6 +76,11 @@ The bundled H5P Core 1.28 runtime and editor are gitignored (`assets/h5p/{core,e
 # Required: fetch official H5P Core 1.28.0 + Editor 1.28.2 from GitHub
 ./scripts/fetch-h5p-core.sh
 
+# Required for building the desktop app (Tauri bundles assets/h5p/mathjax/): fetch a trimmed MathJax 2.7.9
+# (SHA-1 checked) so formulas of legacy H5P.MathDisplay versions render offline instead of loading MathJax
+# from cdnjs. (Minimum to just compile without it: mkdir -p assets/h5p/mathjax)
+./scripts/fetch-mathjax.sh
+
 # Optional: pre-download all official H5P Hub content types locally (not bundled in releases)
 ./scripts/fetch-official-libraries.sh
 

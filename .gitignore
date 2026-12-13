@@ -10,6 +10,7 @@ assets/h5p/core
 assets/h5p/editor
 assets/h5p/libraries
 assets/h5p/libraries-v128
+assets/h5p/mathjax
 
 # OS / Editor
 .DS_Store

@@ -55,6 +55,7 @@
     "resources": {
       "../../assets/h5p/core/": "assets/h5p/core/",
       "../../assets/h5p/editor/": "assets/h5p/editor/",
+      "../../assets/h5p/mathjax/": "assets/h5p/mathjax/",
       "../../assets/h5p/core-1.28.toml": "assets/h5p/core-1.28.toml"
     },
     "fileAssociations": [

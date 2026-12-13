@@ -1072,6 +1072,7 @@ mod tests {
             classic_libraries_dir: root.join("libraries"),
             v128_libraries_dir: Some(root.join("libraries-v128")),
             user_libraries_dir: None,
+            mathjax_dir: None,
         };
         let manifest = CoreAssetManifest::embedded_v128().unwrap();
         WorkspaceManager::new(paths, manifest).unwrap()

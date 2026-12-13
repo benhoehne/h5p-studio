@@ -18,6 +18,7 @@ fn synthetic_workspace() -> Arc<WorkspaceManager> {
         classic_libraries_dir: root.join("libraries"),
         v128_libraries_dir: Some(root.join("libraries-v128")),
         user_libraries_dir: None,
+        mathjax_dir: None,
     };
     let manifest = CoreAssetManifest::embedded_v128().expect("manifest should parse");
     Arc::new(WorkspaceManager::new(paths, manifest).expect("synthetic workspace init"))

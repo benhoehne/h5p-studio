@@ -36,6 +36,9 @@ pub struct H5pAssetPaths {
     pub classic_libraries_dir: PathBuf,
     pub v128_libraries_dir: Option<PathBuf>,
     pub user_libraries_dir: Option<PathBuf>,
+    /// Optional local MathJax 2 copy (`<root>/mathjax`, see `scripts/fetch-mathjax.sh`), served at
+    /// `/h5p/mathjax/` so legacy `H5P.MathDisplay` works offline.
+    pub mathjax_dir: Option<PathBuf>,
 }
 
 impl H5pAssetPaths {
@@ -73,6 +76,11 @@ impl H5pAssetPaths {
                 && editor_dir.join("scripts/h5peditor.js").is_file()
             {
                 let v128_libraries_dir = v128_candidate.is_dir().then_some(v128_candidate);
+                let mathjax_candidate = root.join("mathjax");
+                let mathjax_dir = mathjax_candidate
+                    .join("MathJax.js")
+                    .is_file()
+                    .then_some(mathjax_candidate);
                 return Ok(Self {
                     core_dir: core_dir.canonicalize().unwrap_or(core_dir),
                     editor_dir: editor_dir.canonicalize().unwrap_or(editor_dir),
@@ -81,6 +89,7 @@ impl H5pAssetPaths {
                         .unwrap_or(classic_libraries_dir),
                     v128_libraries_dir: v128_libraries_dir.map(|p| p.canonicalize().unwrap_or(p)),
                     user_libraries_dir,
+                    mathjax_dir: mathjax_dir.map(|p| p.canonicalize().unwrap_or(p)),
                 });
             }
         }

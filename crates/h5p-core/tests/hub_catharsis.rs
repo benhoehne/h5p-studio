@@ -23,6 +23,7 @@ fn synthetic_workspace(user_dir: PathBuf) -> Arc<WorkspaceManager> {
         classic_libraries_dir: root.join("libraries"),
         v128_libraries_dir: Some(root.join("libraries-v128")),
         user_libraries_dir: Some(user_dir),
+        mathjax_dir: None,
     };
     Arc::new(WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap())
 }

@@ -70,6 +70,44 @@ fn resolve_editor_language(editor_dir: &std::path::Path, requested: &str) -> Str
     "en".to_string()
 }
 
+/// Default MathJax 2 settings of the legacy `H5P.MathDisplay` (<= 1.0.x, `scripts/mathdisplay.js`).
+/// Legacy versions do not merge their defaults into a supplied renderer config, so it must be complete.
+fn legacy_math_display_mathjax_config() -> serde_json::Value {
+    json!({
+        "extensions": ["tex2jax.js"],
+        "showMathMenu": false,
+        "jax": ["input/TeX", "output/HTML-CSS"],
+        "tex2jax": { "ignoreClass": "ckeditor" },
+        "messageStyle": "none"
+    })
+}
+
+/// `H5PIntegration.libraryConfig` that points a legacy `H5P.MathDisplay` at the bundled local
+/// MathJax 2 instead of cdnjs, so formulas render offline. A MathDisplay counts as legacy only when
+/// it preloads `scripts/mathdisplay.js` (the script that reads `renderer.mathjax.src`). Newer
+/// versions (`dist/h5p-math-display.js`) bundle MathJax 3 and must be left alone: they would merge
+/// a MathJax 2 config into their MathJax 3 config. Any unknown layout is left alone too. Returns
+/// `None` when the content has no legacy MathDisplay or no local MathJax is available.
+fn math_display_library_config(
+    state: &AppState,
+    ordered_libs: &[crate::libraries::InstalledLibrary],
+) -> Option<serde_json::Value> {
+    state.workspace.assets.mathjax_dir.as_ref()?;
+    let legacy = ordered_libs.iter().any(|l| {
+        l.id.machine_name == "H5P.MathDisplay"
+            && l.meta
+                .preloaded_js
+                .iter()
+                .any(|js| js.path == "scripts/mathdisplay.js")
+    });
+    legacy.then(|| {
+        json!({ "H5P.MathDisplay": { "renderer": { "mathjax": {
+            "src": state.prefixed("/h5p/mathjax/MathJax.js"),
+            "config": legacy_math_display_mathjax_config()
+        } } } })
+    })
+}
+
 pub async fn render_player(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -173,7 +211,7 @@ pub async fn render_player(
 
     let content_user_data = build_content_user_data(&user_data);
     let content_key = format!("cid-{session_id}");
-    let integration = json!({
+    let mut integration = json!({
         "url": state.prefixed("/h5p"),
         "urlLibraries": state.prefixed(&format!("/h5p/libraries/{session_id}")),
         "user": { "name": "H5P Studio", "mail": "studio@localhost" },
@@ -206,6 +244,10 @@ pub async fn render_player(
             }
         }
     });
+
+    if let Some(cfg) = math_display_library_config(&state, &ordered_libs) {
+        integration["libraryConfig"] = cfg;
+    }
 
     let all_styles: Vec<String> = core_styles.into_iter().chain(content_styles).collect();
     let all_scripts: Vec<String> = core_scripts.into_iter().chain(content_scripts).collect();

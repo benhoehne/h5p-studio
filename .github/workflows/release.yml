@@ -60,6 +60,13 @@ jobs:
           ./scripts/fetch-h5p-core.sh
           test -f assets/h5p/core/js/h5p.js && test -f assets/h5p/editor/scripts/h5peditor.js
 
+      - name: Fetch MathJax 2.7.9 (local renderer for legacy H5P.MathDisplay)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-mathjax.sh
+          test -f assets/h5p/mathjax/MathJax.js
+
       - name: Install Rust 1.87.0
         shell: bash
         run: |

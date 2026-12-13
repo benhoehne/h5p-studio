@@ -84,6 +84,7 @@ pub fn build_router(
 ) -> Router {
     let core_dir = workspace.assets.core_dir.clone();
     let editor_dir = workspace.assets.editor_dir.clone();
+    let mathjax_dir = workspace.assets.mathjax_dir.clone();
     let secret = secret.into();
     let url_prefix = format!("/{secret}");
     let expected_host = Arc::new(expected_host.into());
@@ -124,7 +125,14 @@ pub fn build_router(
         )
         .route("/h5p/tmp/{session_id}/{*file_path}", get(serve_tmp_file))
         .nest_service("/h5p/core", ServeDir::new(core_dir))
-        .nest_service("/h5p/editor", ServeDir::new(editor_dir))
+        .nest_service("/h5p/editor", ServeDir::new(editor_dir));
+    // Local MathJax 2 for legacy H5P.MathDisplay; without the folder the route stays 404.
+    // ServeDir rejects `..` and absolute path segments, so it cannot leave the directory.
+    let inner = match mathjax_dir {
+        Some(dir) => inner.nest_service("/h5p/mathjax", ServeDir::new(dir)),
+        None => inner,
+    };
+    let inner = inner
         .layer(middleware::from_fn(cache_immutable_h5p_assets))
         .with_state(state);
 
@@ -138,7 +146,9 @@ pub fn build_router(
 
 async fn cache_immutable_h5p_assets(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    let is_immutable_static = path.contains("/h5p/core/") || path.contains("/h5p/editor/");
+    let is_immutable_static = path.contains("/h5p/core/")
+        || path.contains("/h5p/editor/")
+        || path.contains("/h5p/mathjax/");
     let mut res = next.run(req).await;
     if is_immutable_static && res.status().is_success() {
         res.headers_mut().insert(

@@ -32,6 +32,7 @@ fn synthetic_paths(user_libraries_dir: Option<PathBuf>) -> H5pAssetPaths {
         classic_libraries_dir: root.join("libraries"),
         v128_libraries_dir: Some(root.join("libraries-v128")),
         user_libraries_dir,
+        mathjax_dir: None,
     }
 }
 
@@ -141,6 +142,7 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
         classic_libraries_dir: classic_dir.clone(),
         v128_libraries_dir: Some(v128_dir.clone()),
         user_libraries_dir: None,
+        mathjax_dir: None,
     };
     let store_classic = LibraryStore::scan(&paths_base).unwrap();
     let view = store_classic.merged_view(LibrarySet::Classic, Some(&embedded_map));
@@ -180,6 +182,7 @@ fn synthetic_layer_order_user_over_v128_over_classic_over_embedded() {
     write_layer_library(&user_dir, &shared_id, "From User");
     let paths_all = H5pAssetPaths {
         user_libraries_dir: Some(user_dir),
+        mathjax_dir: None,
         ..paths_base
     };
     let store_all = LibraryStore::scan(&paths_all).unwrap();
