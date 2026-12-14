@@ -2,7 +2,7 @@ use crate::defaults::{
     default_client_l10n, default_copyright_semantics, default_metadata_semantics,
 };
 use crate::libraries::LibraryStore;
-use crate::package::find_libraries_in_params;
+use crate::package::{find_libraries_in_params, find_missing_addons};
 use crate::server::AppState;
 use crate::types::LibraryId;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -76,7 +76,7 @@ fn legacy_math_display_mathjax_config() -> serde_json::Value {
     json!({
         "extensions": ["tex2jax.js"],
         "showMathMenu": false,
-        "jax": ["input/TeX", "output/HTML-CSS"],
+        "jax": ["input/TeX", "output/CommonHTML"],
         "tex2jax": { "ignoreClass": "ckeditor" },
         "messageStyle": "none"
     })
@@ -154,6 +154,8 @@ pub async fn render_player(
         .map(|d| d.id())
         .collect();
     find_libraries_in_params(&content_json, &mut roots);
+    let addons = find_missing_addons(&content_json, &view, &roots);
+    roots.extend(addons);
     let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
     root_vec.push(main_id.clone());
 

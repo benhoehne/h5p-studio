@@ -91,7 +91,7 @@ async fn legacy_math_display_gets_local_mathjax_library_config() {
         json!({
             "extensions": ["tex2jax.js"],
             "showMathMenu": false,
-            "jax": ["input/TeX", "output/HTML-CSS"],
+            "jax": ["input/TeX", "output/CommonHTML"],
             "tex2jax": { "ignoreClass": "ckeditor" },
             "messageStyle": "none"
         })

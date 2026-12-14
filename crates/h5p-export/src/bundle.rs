@@ -6,7 +6,7 @@ use base64::Engine;
 use h5p_core::defaults::default_client_l10n;
 use h5p_core::libraries::{InstalledLibrary, LibraryStore};
 use h5p_core::manifest::{CoreAssetManifest, H5pAssetPaths};
-use h5p_core::package::{find_libraries_in_params, resolve_package_libraries};
+use h5p_core::package::{find_libraries_in_params, find_missing_addons};
 use h5p_core::types::{H5pJson, LibraryId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -161,6 +161,8 @@ pub fn build_export_bundle(
         .map(|d| d.id())
         .collect();
     find_libraries_in_params(content_json, &mut roots);
+    let addons = find_missing_addons(content_json, library_view, &roots);
+    roots.extend(addons);
     let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
     root_vec.push(main_id.clone());
 
@@ -185,7 +187,6 @@ pub fn build_export_bundle(
                 Some(Value::Number(ref n)) if n.as_u64() == Some(1)
             ) || matches!(l.meta.fullscreen, Some(Value::Bool(true)))
         });
-    let _ = resolve_package_libraries(&resolved_main, content_json, library_view);
 
     let mut used_by_lib: HashMap<LibraryId, HashSet<String>> = HashMap::new();
     let mut core_used: HashSet<String> = HashSet::new();

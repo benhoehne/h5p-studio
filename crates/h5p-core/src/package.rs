@@ -223,10 +223,10 @@ pub fn install_extracted_libraries(
             )));
         }
         if let Some(add_to) = &meta.add_to {
-            tracing::warn!(
+            tracing::debug!(
                 library = %expected_folder,
                 add_to = %add_to,
-                "Uploaded library declares addTo (not applied automatically)"
+                "Uploaded library declares addTo (applied via find_matching_addons)"
             );
         }
         candidates.push((dir, meta));
@@ -569,6 +569,109 @@ fn add_dir_to_zip(
     Ok(count)
 }
 
+/// Converts a PHP/PCRE pattern such as `/\\$\\$.+\\$\\$/i` into a Rust regex.
+/// Returns `None` for unsupported flags or patterns that fail to compile.
+pub fn php_regex_to_rust(pattern: &str) -> Option<regex::Regex> {
+    let open = pattern.chars().next()?;
+    if open.is_alphanumeric() || open == '\\' || open.is_whitespace() {
+        return None;
+    }
+    let close = match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        c => c,
+    };
+    let body_start = open.len_utf8();
+    let end = pattern[body_start..].rfind(close)? + body_start;
+    let body = &pattern[body_start..end];
+    let flags = &pattern[end + close.len_utf8()..];
+    let mut inline = String::new();
+    for f in flags.chars() {
+        match f {
+            'i' | 'm' | 's' | 'x' => {
+                if !inline.contains(f) {
+                    inline.push(f);
+                }
+            }
+            'u' => {}
+            _ => return None,
+        }
+    }
+    let full = if inline.is_empty() {
+        body.to_string()
+    } else {
+        format!("(?{inline}){body}")
+    };
+    regex::Regex::new(&full).ok()
+}
+
+fn any_string_matches(val: &Value, re: &regex::Regex) -> bool {
+    match val {
+        Value::String(s) => re.is_match(s),
+        Value::Array(arr) => arr.iter().any(|v| any_string_matches(v, re)),
+        Value::Object(map) => map.values().any(|v| any_string_matches(v, re)),
+        _ => false,
+    }
+}
+
+/// Returns the addon libraries (libraries declaring `addTo.content.types[].text.regex`)
+/// whose regex matches any string value in `params`, mirroring `H5PCore::textAddonMatches`.
+/// Only the latest installed version of each addon is considered.
+pub fn find_matching_addons(
+    params: &Value,
+    view: &HashMap<LibraryId, InstalledLibrary>,
+) -> Vec<LibraryId> {
+    let mut out = Vec::new();
+    for lib in LibraryStore::latest_by_machine(view) {
+        let Some(types) = lib
+            .meta
+            .add_to
+            .as_ref()
+            .and_then(|a| a.pointer("/content/types"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for pattern in types
+            .iter()
+            .filter_map(|t| t.pointer("/text/regex").and_then(Value::as_str))
+        {
+            let Some(re) = php_regex_to_rust(pattern) else {
+                tracing::warn!(
+                    library = %lib.id.folder_name(),
+                    pattern,
+                    "Skipping addTo regex that is unsupported or invalid"
+                );
+                continue;
+            };
+            if any_string_matches(params, &re) {
+                out.push(lib.id.clone());
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Like [`find_matching_addons`], but leaves out addons whose machine name is already among
+/// `existing` (e.g. a version pinned in h5p.json), so an addon is never loaded in two versions.
+pub fn find_missing_addons<'a>(
+    params: &Value,
+    view: &HashMap<LibraryId, InstalledLibrary>,
+    existing: impl IntoIterator<Item = &'a LibraryId>,
+) -> Vec<LibraryId> {
+    let present: HashSet<&str> = existing
+        .into_iter()
+        .map(|id| id.machine_name.as_str())
+        .collect();
+    find_matching_addons(params, view)
+        .into_iter()
+        .filter(|id| !present.contains(id.machine_name.as_str()))
+        .collect()
+}
+
 pub fn resolve_package_libraries(
     main_lib: &LibraryId,
     params: &Value,
@@ -582,6 +685,8 @@ pub fn resolve_package_libraries(
     find_libraries_in_params(params, &mut param_libs);
     let mut roots: Vec<LibraryId> = param_libs.into_iter().collect();
     roots.push(main_lib.clone());
+    let addons = find_missing_addons(params, view, &roots);
+    roots.extend(addons);
 
     let (preloaded, _) = LibraryStore::collect_dependencies(view, &roots, false, false);
     let preloaded_deps = preloaded
@@ -590,4 +695,111 @@ pub fn resolve_package_libraries(
         .collect();
     let (all_for_zip, missing) = LibraryStore::collect_dependencies(view, &roots, true, true);
     (preloaded_deps, all_for_zip, missing)
+}
+
+#[cfg(test)]
+mod addon_tests {
+    use super::*;
+    use serde_json::json;
+
+    const MATH_RE: &str = r"/\$\$.+\$\$|\\\[.+\\\]|\\\(.+\\\)/";
+
+    fn lib(
+        name: &str,
+        major: u32,
+        minor: u32,
+        patch: u32,
+        regex: Option<&str>,
+    ) -> InstalledLibrary {
+        let mut j = json!({
+            "title": name, "machineName": name, "majorVersion": major,
+            "minorVersion": minor, "patchVersion": patch, "runnable": 0
+        });
+        if let Some(r) = regex {
+            j["addTo"] = json!({"content": {"types": [{"text": {"regex": r}}]}});
+        }
+        let meta: crate::types::LibraryJson = serde_json::from_value(j).unwrap();
+        InstalledLibrary {
+            id: meta.id(),
+            meta,
+            dir: PathBuf::new(),
+        }
+    }
+
+    fn view(libs: Vec<InstalledLibrary>) -> HashMap<LibraryId, InstalledLibrary> {
+        libs.into_iter().map(|l| (l.id.clone(), l)).collect()
+    }
+
+    #[test]
+    fn converts_slash_delimited_pattern() {
+        let re = php_regex_to_rust(MATH_RE).unwrap();
+        assert!(re.is_match(r"a \(\pi\) b"));
+        assert!(re.is_match(r"\[x\]"));
+        assert!(re.is_match("$$x$$"));
+        assert!(!re.is_match("plain $x$ text"));
+    }
+
+    #[test]
+    fn converts_hash_delimiter_and_flags() {
+        let re = php_regex_to_rust("#foo.bar#is").unwrap();
+        assert!(re.is_match("xxFOO\nBARxx"));
+        let re = php_regex_to_rust("/abc/i").unwrap();
+        assert!(re.is_match("ABC"));
+        assert!(php_regex_to_rust("/abc/u").unwrap().is_match("abc"));
+        // pattern runs to the LAST delimiter
+        let re = php_regex_to_rust("/a/b/").unwrap();
+        assert!(re.is_match("a/b"));
+    }
+
+    #[test]
+    fn skips_unknown_flag_and_invalid_regex() {
+        assert!(php_regex_to_rust("/abc/A").is_none());
+        assert!(php_regex_to_rust("/(unclosed/").is_none());
+        assert!(php_regex_to_rust("").is_none());
+        assert!(php_regex_to_rust("/abc").is_none());
+    }
+
+    #[test]
+    fn matches_nested_string_values_only() {
+        let v = view(vec![lib("H5P.MathDisplay", 1, 0, 5, Some(MATH_RE))]);
+        let nested = json!({"a": [{"b": {"text": "<p>\\(\\pi\\)</p>"}}]});
+        assert_eq!(find_matching_addons(&nested, &v).len(), 1);
+        let none = json!({"text": "<p>plain</p>", "n": 5});
+        assert!(find_matching_addons(&none, &v).is_empty());
+        let key_only = json!({"\\(x\\)": "plain"});
+        assert!(find_matching_addons(&key_only, &v).is_empty());
+    }
+
+    #[test]
+    fn ignores_libs_without_regex_and_bad_regex() {
+        let v = view(vec![
+            lib("Plain", 1, 0, 0, None),
+            lib("Bad", 1, 0, 0, Some("/(/")),
+        ]);
+        assert!(find_matching_addons(&json!({"t": "(("}), &v).is_empty());
+    }
+
+    #[test]
+    fn uses_latest_version_only() {
+        let v = view(vec![
+            lib("H5P.MathDisplay", 1, 0, 5, Some(MATH_RE)),
+            lib("H5P.MathDisplay", 1, 1, 0, Some(MATH_RE)),
+        ]);
+        let got = find_matching_addons(&json!({"t": "\\(x\\)"}), &v);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].major_version, got[0].minor_version), (1, 1));
+    }
+
+    #[test]
+    fn skips_addon_already_listed_in_another_version() {
+        let v = view(vec![
+            lib("H5P.MathDisplay", 1, 0, 5, Some(MATH_RE)),
+            lib("H5P.MathDisplay", 1, 1, 0, Some(MATH_RE)),
+        ]);
+        let params = json!({"t": "\\(x\\)"});
+        let pinned = LibraryId::parse("H5P.MathDisplay 1.0").unwrap();
+        assert!(find_missing_addons(&params, &v, [&pinned]).is_empty());
+        let other = LibraryId::parse("H5P.Text 1.1").unwrap();
+        assert_eq!(find_missing_addons(&params, &v, [&other]).len(), 1);
+    }
 }

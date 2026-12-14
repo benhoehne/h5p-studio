@@ -1,0 +1,1 @@
+{"title": "Math Display", "machineName": "H5P.MathDisplay", "majorVersion": 1, "minorVersion": 0, "patchVersion": 5, "runnable": 0, "preloadedJs": [{"path": "scripts/mathdisplay.js"}], "addTo": {"content": {"types": [{"text": {"regex": "/\\$\\$.+\\$\\$|\\\\\\[.+\\\\\\]|\\\\\\(.+\\\\\\)/"}}]}}}
