@@ -6,7 +6,7 @@ use crate::hub::{
 use crate::libraries::{scan_dir, InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
 use crate::package::{
-    copy_dir_recursive, extract_h5p_package, install_extracted_libraries,
+    copy_dir_recursive, extract_h5p_package, extract_library_package, install_extracted_libraries,
     resolve_package_libraries, write_h5p_package_atomic,
 };
 use crate::types::{H5pJson, LibraryId, LibrarySet};
@@ -514,7 +514,7 @@ impl WorkspaceManager {
         let staging = tempfile::Builder::new()
             .prefix("h5p-lib-import-")
             .tempdir()?;
-        let _extracted = extract_h5p_package(archive_path, staging.path())?;
+        extract_library_package(archive_path, staging.path())?;
         let installed_view = self.libraries().prepared_view(LibrarySet::V128);
         let installed = install_extracted_libraries(
             &staging.path().join("embedded_libs"),

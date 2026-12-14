@@ -48,6 +48,58 @@ pub fn extract_h5p_package_with_limits(
     work_dir: &Path,
     limits: ExtractionLimits,
 ) -> Result<ExtractedPackage> {
+    extract_archive_entries(archive_path, work_dir, limits)?;
+
+    let h5p_json_path = work_dir.join("h5p.json");
+    if !h5p_json_path.is_file() {
+        return Err(H5pError::InvalidPackage(
+            "Missing h5p.json in archive".into(),
+        ));
+    }
+    let h5p_json: H5pJson = serde_json::from_str(&fs::read_to_string(&h5p_json_path)?)?;
+
+    let content_json_path = work_dir.join("content").join("content.json");
+    let content_json: Value = if content_json_path.is_file() {
+        serde_json::from_str(&fs::read_to_string(&content_json_path)?)?
+    } else {
+        Value::Object(serde_json::Map::new())
+    };
+
+    let embedded_libraries = scan_dir(&work_dir.join("embedded_libs")).unwrap_or_default();
+
+    Ok(ExtractedPackage {
+        h5p_json,
+        content_json,
+        embedded_libraries,
+    })
+}
+
+/// Safely extracts an `.h5p` archive used only as a library carrier (Hub download or library
+/// upload) into `work_dir`. Unlike [`extract_h5p_package`], `h5p.json` and `content/` are
+/// optional, matching H5P core's `isValidPackage($skipContent = TRUE)`: some Hubs serve
+/// library-only packages. Library folders land in `work_dir/embedded_libs`; fails if the
+/// archive contains no library folder with a `library.json`.
+pub fn extract_library_package(
+    archive_path: &Path,
+    work_dir: &Path,
+) -> Result<HashMap<LibraryId, InstalledLibrary>> {
+    extract_archive_entries(archive_path, work_dir, ExtractionLimits::default())?;
+    let libraries = scan_dir(&work_dir.join("embedded_libs")).unwrap_or_default();
+    if libraries.is_empty() {
+        return Err(H5pError::InvalidPackage(
+            "Package contains no H5P libraries (no folder with library.json)".into(),
+        ));
+    }
+    Ok(libraries)
+}
+
+/// Extracts all archive entries with zip-slip protection and limits: `h5p.json` and
+/// `content/**` go to `work_dir`, every other entry to `work_dir/embedded_libs`.
+fn extract_archive_entries(
+    archive_path: &Path,
+    work_dir: &Path,
+    limits: ExtractionLimits,
+) -> Result<()> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(file)?;
 
@@ -130,29 +182,7 @@ pub fn extract_h5p_package_with_limits(
             }
         }
     }
-
-    let h5p_json_path = work_dir.join("h5p.json");
-    if !h5p_json_path.is_file() {
-        return Err(H5pError::InvalidPackage(
-            "Missing h5p.json in archive".into(),
-        ));
-    }
-    let h5p_json: H5pJson = serde_json::from_str(&fs::read_to_string(&h5p_json_path)?)?;
-
-    let content_json_path = content_dir.join("content.json");
-    let content_json: Value = if content_json_path.is_file() {
-        serde_json::from_str(&fs::read_to_string(&content_json_path)?)?
-    } else {
-        Value::Object(serde_json::Map::new())
-    };
-
-    let embedded_libraries = scan_dir(&embedded_libs_dir).unwrap_or_default();
-
-    Ok(ExtractedPackage {
-        h5p_json,
-        content_json,
-        embedded_libraries,
-    })
+    Ok(())
 }
 
 /// Validates and atomically installs extracted library directories into `user_libs_dir`.

@@ -293,3 +293,78 @@ async fn offline_hub_actions_return_clear_json_error() {
             .contains("offline"));
     }
 }
+
+/// Builds a library-only `.h5p` (no `h5p.json`, no `content/`), as served by some
+/// custom Hubs (e.g. Catharsis-style servers) for `GET /content-types/<machineName>`.
+fn build_library_only_h5p_bytes(folder_name: &str, machine_name: &str) -> Vec<u8> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let lib_json = json!({
+            "title": "Library Only Type",
+            "machineName": machine_name,
+            "majorVersion": 1,
+            "minorVersion": 0,
+            "patchVersion": 3,
+            "runnable": 1,
+            "preloadedJs": [{ "path": "lib.js" }]
+        });
+        zip.start_file(format!("{folder_name}/library.json"), opts)
+            .unwrap();
+        zip.write_all(&serde_json::to_vec(&lib_json).unwrap())
+            .unwrap();
+        zip.start_file(format!("{folder_name}/lib.js"), opts)
+            .unwrap();
+        zip.write_all(b"window.LibOnly = {};").unwrap();
+        zip.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+#[test]
+fn hub_install_accepts_library_only_package_without_h5p_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user_dir = tmp.path().join("user_libs");
+    let ws = synthetic_workspace_with_user_dir(user_dir.clone());
+
+    let pkg = tmp.path().join("libonly.h5p");
+    fs::write(
+        &pkg,
+        build_library_only_h5p_bytes("Test.LibOnly-1.0", "Test.LibOnly"),
+    )
+    .unwrap();
+
+    let installed = ws
+        .install_libraries_from_h5p_file(&pkg)
+        .expect("library-only package should install");
+    assert!(installed
+        .iter()
+        .any(|id| id.machine_name == "Test.LibOnly" && id.major_version == 1));
+    assert!(user_dir.join("Test.LibOnly-1.0/library.json").is_file());
+}
+
+#[test]
+fn hub_install_rejects_package_without_any_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = synthetic_workspace_with_user_dir(tmp.path().join("user_libs"));
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        zip.start_file("readme.txt", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"nothing here").unwrap();
+        zip.finish().unwrap();
+    }
+    let pkg = tmp.path().join("empty.h5p");
+    fs::write(&pkg, cursor.into_inner()).unwrap();
+
+    let err = ws
+        .install_libraries_from_h5p_file(&pkg)
+        .expect_err("package without libraries must be rejected");
+    assert!(
+        err.to_string().contains("no H5P libraries"),
+        "unexpected error: {err}"
+    );
+}
