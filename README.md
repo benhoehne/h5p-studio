@@ -53,6 +53,7 @@ Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** wi
   - Built-in H5P Content Type Hub & Catharsis HTTP client (`hub.rs`, pure-Rust `rustls`)
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support
+  - Serve-time compatibility hotfixes for known bugs in third-party H5P code (`compat.rs`), applied only to the served files, never to disk or saved packages — see [`docs/compat-hotfixes.md`](./docs/compat-hotfixes.md)
 - **`crates/h5p-export`** — Native Rust exporter library & CLI (`h5p-export`) for Standalone HTML and SCORM 1.2 `.zip` packages.
 - **`crates/app-tauri`** — Tauri v2 desktop shell for macOS, Windows, and Linux with native menus, dialogs, single-instance handling, and file associations.
 - **`ui/`** — Lightweight TypeScript + Vite frontend (~36 kB JS + ~12 kB CSS) styled in the evoltas / SkillPilot design language (`Montserrat` + `Source Sans Pro`).
