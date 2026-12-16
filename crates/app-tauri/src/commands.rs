@@ -743,27 +743,10 @@ pub async fn export_document_dialog(
 
     match format.as_str() {
         "scorm" => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .file()
-                .set_parent(&window)
-                .add_filter("SCORM 1.2 Package", &["zip"])
-                .set_file_name(format!("{stem}.zip"))
-                .save_file(move |picked| {
-                    let _ = tx.send(picked);
-                });
-            let picked = rx
-                .await
-                .map_err(|_| "Export dialog closed unexpectedly".to_string())?;
-            let Some(file_path) = picked else {
+            let Some(path) = pick_zip_target(&app, &window, "SCORM 1.2 Package", &stem).await?
+            else {
                 return Ok(None);
             };
-            let mut path = file_path
-                .into_path()
-                .map_err(|e| format!("Selected export target is not a local path: {e}"))?;
-            if path.extension().is_none() {
-                path.set_extension("zip");
-            }
             let ws = state.workspace.clone();
             let summary = tauri::async_runtime::spawn_blocking(move || {
                 h5p_export::export_session_scorm12(&ws, &session_id, &path, &options)
@@ -801,8 +784,53 @@ pub async fn export_document_dialog(
             .map_err(|e| e.to_string())?;
             Ok(Some(summary))
         }
+        "htmlzip" => {
+            let Some(path) = pick_zip_target(&app, &window, "Standalone HTML (ZIP)", &stem).await?
+            else {
+                return Ok(None);
+            };
+            let ws = state.workspace.clone();
+            let summary = tauri::async_runtime::spawn_blocking(move || {
+                h5p_export::export_session_html_zip(&ws, &session_id, &path, &options)
+            })
+            .await
+            .map_err(|e| format!("Failed to join HTML ZIP export task: {e}"))?
+            .map_err(|e| e.to_string())?;
+            Ok(Some(summary))
+        }
         other => Err(format!("Unsupported export format: {other}")),
     }
+}
+
+/// Shows a save dialog for a `.zip` export target. `Ok(None)` means the user canceled.
+async fn pick_zip_target(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    filter_name: &str,
+    stem: &str,
+) -> Result<Option<PathBuf>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(window)
+        .add_filter(filter_name, &["zip"])
+        .set_file_name(format!("{stem}.zip"))
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx
+        .await
+        .map_err(|_| "Export dialog closed unexpectedly".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let mut path = file_path
+        .into_path()
+        .map_err(|e| format!("Selected export target is not a local path: {e}"))?;
+    if path.extension().is_none() {
+        path.set_extension("zip");
+    }
+    Ok(Some(path))
 }
 
 #[tauri::command]

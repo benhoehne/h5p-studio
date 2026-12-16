@@ -794,7 +794,7 @@ function openExportDialog(defaultFormat: 'scorm' | 'html') {
 
 async function runExportFromDialog() {
   if (!currentDoc) return;
-  const format = $expFormat.value as 'scorm' | 'html';
+  const format = $expFormat.value as 'scorm' | 'html' | 'htmlzip';
   const mastery = Math.max(0, Math.min(100, parseInt($expMastery.value, 10) || 0));
   const maxWidth = parseInt($expMaxWidth.value, 10);
   const marginX = Math.max(0, parseInt($expMarginX.value, 10) || 0);
@@ -804,7 +804,13 @@ async function runExportFromDialog() {
   const extraCss = $expExtraCss.value.trim() || null;
 
   try {
-    setStatus(format === 'scorm' ? 'Exporting SCORM 1.2…' : 'Exporting Standalone HTML…');
+    setStatus(
+      format === 'scorm'
+        ? 'Exporting SCORM 1.2…'
+        : format === 'htmlzip'
+          ? 'Exporting Standalone HTML (ZIP)…'
+          : 'Exporting Standalone HTML…'
+    );
     const payload = await requestEditorContent(true);
     const title =
       (payload.metadata as { title?: string } | null)?.title || currentDoc.title || 'h5p-export';
@@ -829,7 +835,7 @@ async function runExportFromDialog() {
     });
     if (summary) {
       setStatus(
-        `Exported ${format.toUpperCase()} in ${Math.round(performance.now() - t0)} ms → ${summary.outputPath}`,
+        `Exported ${format === 'htmlzip' ? 'HTML ZIP' : format.toUpperCase()} in ${Math.round(performance.now() - t0)} ms → ${summary.outputPath}`,
         'ok'
       );
     } else {
