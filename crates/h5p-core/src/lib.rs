@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod compat;
 pub mod defaults;
 pub mod error;
 pub mod hub;

@@ -2,8 +2,9 @@ mod ajax;
 mod ajax_post;
 mod render;
 
+use crate::compat;
 use crate::error::Result;
-use crate::libraries::LibraryStore;
+use crate::libraries::{InstalledLibrary, LibraryStore};
 use crate::session::WorkspaceManager;
 use crate::types::{LibraryId, LibrarySet};
 use axum::body::Body;
@@ -123,7 +124,16 @@ pub fn build_router(
             "/h5p/content/{session_id}/{*file_path}",
             get(serve_content_file),
         )
-        .route("/h5p/tmp/{session_id}/{*file_path}", get(serve_tmp_file))
+        .route("/h5p/tmp/{session_id}/{*file_path}", get(serve_tmp_file));
+    // Core files with a compat hotfix get their own routes, ahead of the plain file service.
+    let inner = compat::core_files().fold(inner, |router, file| {
+        let core_dir = core_dir.clone();
+        router.route(
+            &format!("/h5p/core/{file}"),
+            get(move |req: Request| serve_core_hotfixed(core_dir, file, req)),
+        )
+    });
+    let inner = inner
         .nest_service("/h5p/core", ServeDir::new(core_dir))
         .nest_service("/h5p/editor", ServeDir::new(editor_dir));
     // Local MathJax 2 for legacy H5P.MathDisplay; without the folder the route stays 404.
@@ -252,21 +262,80 @@ async fn serve_library_file(
         let Some(lib_id) = LibraryId::parse(lib_dir) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let resolved_path = {
+        let resolved = {
             let s = session_arc.read();
             LibraryStore::resolve(&s.library_view, &lib_id)
-                .and_then(|lib| lib.safe_file_path(file_path).ok())
+                .and_then(|lib| resolve_library_asset(lib, file_path))
         };
-        return serve_file_with_ranges(resolved_path, req, true).await;
+        return serve_library_asset(resolved, file_path, req).await;
     }
 
     let Some(lib_id) = LibraryId::parse(&first) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let view = state.workspace.libraries().prepared_view(LibrarySet::V128);
-    let resolved_path =
-        LibraryStore::resolve(&view, &lib_id).and_then(|lib| lib.safe_file_path(&rest).ok());
-    serve_file_with_ranges(resolved_path, req, true).await
+    let resolved =
+        LibraryStore::resolve(&view, &lib_id).and_then(|lib| resolve_library_asset(lib, &rest));
+    serve_library_asset(resolved, &rest, req).await
+}
+
+/// The library's machine name and the on-disk path of one of its files.
+fn resolve_library_asset(lib: &InstalledLibrary, file_path: &str) -> Option<(String, PathBuf)> {
+    let path = lib.safe_file_path(file_path).ok()?;
+    Some((lib.id.machine_name.clone(), path))
+}
+
+/// Serves a library file, with any [`compat`] hotfix for it applied.
+async fn serve_library_asset(
+    resolved: Option<(String, PathBuf)>,
+    file_path: &str,
+    req: Request,
+) -> Response {
+    let Some((machine_name, path)) = resolved else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if compat::has_library_hotfix(&machine_name, file_path) {
+        if let Some(res) = serve_hotfixed(&path, |src| {
+            compat::apply_library(&machine_name, file_path, src)
+        })
+        .await
+        {
+            return res;
+        }
+    }
+    serve_file_with_ranges(Some(path), req, true).await
+}
+
+/// Serves a core file that has a [`compat`] hotfix, or the file as is.
+async fn serve_core_hotfixed(core_dir: PathBuf, file: &'static str, req: Request) -> Response {
+    let path = core_dir.join(file);
+    if let Some(res) = serve_hotfixed(&path, |src| compat::apply_core(file, src)).await {
+        return res;
+    }
+    serve_file_with_ranges(Some(path), req, true).await
+}
+
+/// Reads a text file and serves it with `apply` applied, or `None` when the
+/// file cannot be read as UTF-8 or `apply` changed nothing.
+async fn serve_hotfixed(
+    path: &std::path::Path,
+    apply: impl FnOnce(&str) -> Option<String>,
+) -> Option<Response> {
+    let source = tokio::fs::read_to_string(path).await.ok()?;
+    let patched = apply(&source)?;
+    let content_type = mime_guess::from_path(path)
+        .first_raw()
+        .unwrap_or("text/javascript");
+    Some(
+        (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "public, max-age=86400, immutable"),
+            ],
+            patched,
+        )
+            .into_response(),
+    )
 }
 
 async fn serve_content_file(
