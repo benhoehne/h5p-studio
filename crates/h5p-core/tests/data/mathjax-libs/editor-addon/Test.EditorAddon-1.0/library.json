@@ -1,0 +1,1 @@
+{"title":"Editor Addon","machineName":"Test.EditorAddon","majorVersion":1,"minorVersion":0,"patchVersion":0,"runnable":0,"preloadedJs":[{"path":"addon.js"}],"preloadedDependencies":[{"machineName":"Test.AddonDep","majorVersion":1,"minorVersion":0}],"addTo":{"editor":{"machineNames":["Test.Main"]}}}

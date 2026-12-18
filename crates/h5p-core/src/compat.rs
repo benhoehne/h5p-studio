@@ -2,8 +2,9 @@
 //!
 //! Library and core files are served exactly as installed, with the narrow
 //! exceptions listed in [`HOTFIXES`]. Each hotfix replaces one exact snippet in
-//! one file, and only in the HTTP response: nothing on disk or in saved `.h5p`
-//! packages changes. When the snippet is absent (an older release, or a newer
+//! one file, and only where the file is used: in the HTTP response and in the
+//! HTML and SCORM exports. Nothing on disk or in saved `.h5p` packages changes.
+//! When the snippet is absent (an older release, or a newer
 //! one in which upstream fixed the bug), the file is served untouched, so a
 //! hotfix retires itself once the fixed code is installed.
 
@@ -31,6 +32,15 @@ pub struct Hotfix {
     pub reason: &'static str,
 }
 
+/// Appended to a `span` selector so that it no longer matches MathJax 2 output
+/// (the CommonHTML, HTML-CSS and SVG renderers and the preview). `:where()` adds
+/// no specificity, so the rule still wins wherever it won before.
+macro_rules! not_mathjax {
+    () => {
+        ":not(:where(.MathJax_Preview,.MathJax_CHTML,.MathJax_CHTML *,.MathJax,.MathJax *,.MathJax_SVG,.MathJax_SVG *))"
+    };
+}
+
 /// All hotfixes. Keep each one as small as possible and link upstream.
 pub const HOTFIXES: &[Hotfix] = &[
     Hotfix {
@@ -47,6 +57,81 @@ pub const HOTFIXES: &[Hotfix] = &[
                  an unchecked stand-in checkbox (no drag handles, as in the old player). \
                  https://github.com/h5p/h5p-editor-drag-question/issues/65 \
                  (upstream fix pending: https://github.com/h5p/h5p-editor-drag-question/pull/66)",
+    },
+    // Drag and Drop styles that hit every `span` inside a draggable also hit the
+    // nested spans MathJax 2 (H5P.MathDisplay 1.0) builds formulas from: typeset
+    // formulas were stretched to full width, padded at every level and spilled out
+    // of their element. These hotfixes exclude MathJax output from those rules.
+    Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5P.Components",
+            file: "dist/h5p-components.css",
+        },
+        find: ".h5p-theme .h5p-draggable span:not(.h5p-hidden-read){",
+        replace: concat!(
+            ".h5p-theme .h5p-draggable span:not(.h5p-hidden-read)",
+            not_mathjax!(),
+            "{"
+        ),
+        reason: "H5P.Components 1.0 (loaded by H5PEditor.DragQuestion 1.10 and H5P.DragQuestion \
+                 1.15+) makes every span in a draggable a padded block with line-height 1, which \
+                 tears typeset formulas apart. https://github.com/h5p/h5p-components",
+    },
+    Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5P.DragQuestion",
+            file: "css/dragquestion.css",
+        },
+        find: ".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read) {",
+        replace: concat!(
+            ".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read)",
+            not_mathjax!(),
+            " {"
+        ),
+        reason: "H5P.DragQuestion 1.15+ makes every span in a draggable a full-width padded \
+                 inline block, which stretches typeset formulas in the player. \
+                 https://github.com/h5p/h5p-drag-question",
+    },
+    Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5PEditor.DragQuestion",
+            file: "H5PEditor.DragQuestion.css",
+        },
+        find: ".h5p-dragquestion-editor .h5p-draggable span {",
+        replace: concat!(
+            ".h5p-dragquestion-editor .h5p-draggable span",
+            not_mathjax!(),
+            " {"
+        ),
+        reason: "H5PEditor.DragQuestion 1.10 makes every span in a draggable a full-width inline \
+                 block with line-height 1, which stretches typeset formulas in the editor. \
+                 https://github.com/h5p/h5p-editor-drag-question",
+    },
+    Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5PEditor.DragQuestion",
+            file: "H5PEditor.DragQuestion.css",
+        },
+        find: ".h5p-dq-element .h5p-draggable span {",
+        replace: concat!(
+            ".h5p-dq-element .h5p-draggable span",
+            not_mathjax!(),
+            " {"
+        ),
+        reason: "H5PEditor.DragQuestion 1.10 pads every span in a draggable, which adds up over \
+                 the nested spans of a typeset formula in the editor. \
+                 https://github.com/h5p/h5p-editor-drag-question",
+    },
+    Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5PEditor.DragQuestion",
+            file: "H5PEditor.DragQuestion.css",
+        },
+        find: ".h5p-dq-element span {",
+        replace: concat!(".h5p-dq-element span", not_mathjax!(), " {"),
+        reason: "H5PEditor.DragQuestion 1.10 sets line-height 1em on every span of an element, \
+                 overriding the line heights MathJax lays formulas out with. \
+                 https://github.com/h5p/h5p-editor-drag-question",
     },
     Hotfix {
         target: HotfixTarget::Core {
@@ -210,6 +295,136 @@ mod tests {
         assert!(patched.contains("      }, 0);\n    };"));
     }
 
+    /// The span rules of H5PEditor.DragQuestion 1.10.27's H5PEditor.DragQuestion.css as
+    /// shipped, with a neighbouring rule each.
+    const DRAG_QUESTION_EDITOR_CSS_1_10_27: &str = ".h5p-dq-element .h5p-draggable {
+  width: 100%;
+  height: 100%;
+}
+
+.h5p-dq-element .h5p-draggable span {
+  padding: var(--h5p-theme-spacing-xxs) 0;
+}
+
+.h5p-dq-element span {
+  line-height: 1em;
+}
+.h5p-dq-dz {
+  position: absolute;
+}
+
+.h5p-dragquestion-editor .h5p-draggable p,
+.h5p-dragquestion-editor .h5p-draggable span {
+  display: inline-block;
+  align-content: center;
+  width: 100%;
+  margin: auto;
+  color: var(--h5p-theme-text-primary);
+  padding: 0;
+  line-height: 1;
+  font-size: var(--h5p-theme-font-size-m);
+}
+";
+
+    /// The override rule of H5P.DragQuestion 1.15.37's css/dragquestion.css as shipped.
+    const DRAG_QUESTION_CSS_1_15_37: &str = "/* Override component css */
+.h5p-dragquestion .h5p-draggable p:not(.h5p-hidden-read),
+.h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read) {
+  display: inline-block;
+  align-content: center;
+  width: 100%;
+}
+";
+
+    const NOT_MATHJAX: &str = not_mathjax!();
+
+    #[test]
+    fn drag_question_span_rules_skip_mathjax_output() {
+        let patched = apply_library(
+            "H5PEditor.DragQuestion",
+            "H5PEditor.DragQuestion.css",
+            DRAG_QUESTION_EDITOR_CSS_1_10_27,
+        )
+        .expect("hotfixes apply");
+        for selector in [
+            ".h5p-dq-element .h5p-draggable span",
+            ".h5p-dq-element span",
+            ".h5p-dragquestion-editor .h5p-draggable span",
+        ] {
+            assert!(
+                patched.contains(&format!("\n{selector}{NOT_MATHJAX} {{\n")),
+                "{selector}"
+            );
+        }
+        // Only selectors change: the `p` rule, the declarations and other rules stay.
+        assert_eq!(
+            patched.replace(NOT_MATHJAX, ""),
+            DRAG_QUESTION_EDITOR_CSS_1_10_27
+        );
+        assert!(NOT_MATHJAX.contains(".MathJax_CHTML *,") && NOT_MATHJAX.contains(".MathJax *,"));
+        assert_eq!(
+            apply_library(
+                "H5PEditor.DragQuestion",
+                "H5PEditor.DragQuestion.css",
+                &patched
+            ),
+            None
+        );
+        // The JS file of the same library is not touched by the CSS hotfixes.
+        assert_eq!(
+            apply_library(
+                "H5PEditor.DragQuestion",
+                "H5PEditor.DragQuestion.js",
+                DRAG_QUESTION_EDITOR_CSS_1_10_27
+            ),
+            None
+        );
+
+        let player = apply_library(
+            "H5P.DragQuestion",
+            "css/dragquestion.css",
+            DRAG_QUESTION_CSS_1_15_37,
+        )
+        .expect("hotfix applies");
+        assert!(player.contains(&format!(
+            ".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read){NOT_MATHJAX} {{"
+        )));
+        assert_eq!(player.replace(NOT_MATHJAX, ""), DRAG_QUESTION_CSS_1_15_37);
+        assert_eq!(
+            apply_library("H5P.DragQuestion", "css/dragquestion.css", &player),
+            None
+        );
+    }
+
+    /// The draggable rules of H5P.Components 1.0.97's minified dist/h5p-components.css.
+    const COMPONENTS_CSS_1_0_97: &str = ".h5p-theme .h5p-draggable p:not(.h5p-hidden-read),.h5p-theme .h5p-draggable span:not(.h5p-hidden-read){display:block;font-size:var(--h5p-theme-font-size-m);line-height:1;margin:auto;padding:var(--h5p-theme-spacing-xxs) var(--h5p-theme-spacing-xs);width:fit-content}.h5p-theme .h5p-draggable>img{-webkit-user-drag:none;pointer-events:none}";
+
+    #[test]
+    fn components_draggable_span_rule_skips_mathjax_output() {
+        let patched = apply_library(
+            "H5P.Components",
+            "dist/h5p-components.css",
+            COMPONENTS_CSS_1_0_97,
+        )
+        .expect("hotfix applies");
+        assert!(patched.starts_with(
+            ".h5p-theme .h5p-draggable p:not(.h5p-hidden-read),.h5p-theme .h5p-draggable span:not(.h5p-hidden-read):not(:where(.MathJax_Preview,"
+        ));
+        assert!(patched.contains(".MathJax_CHTML *,.MathJax,.MathJax *,"));
+        assert!(patched.contains(")){display:block;font-size:"));
+        assert!(patched.ends_with(
+            ".h5p-theme .h5p-draggable>img{-webkit-user-drag:none;pointer-events:none}"
+        ));
+        assert_eq!(
+            apply_library("H5P.Components", "dist/h5p-components.css", &patched),
+            None
+        );
+        assert!(!has_library_hotfix(
+            "H5P.Components",
+            "dist/h5p-components.js"
+        ));
+    }
+
     #[test]
     fn other_libraries_and_files_are_not_patched() {
         assert!(!has_library_hotfix(
@@ -254,7 +469,10 @@ mod tests {
             let file = match h.target {
                 HotfixTarget::Library { file, .. } | HotfixTarget::Core { file } => file,
             };
-            assert!(file.ends_with(".js"), "{file}: only JS files are patched");
+            assert!(
+                file.ends_with(".js") || file.ends_with(".css"),
+                "{file}: only JS and CSS files are patched"
+            );
             assert!(!file.starts_with('/') && !file.contains(".."), "{file}");
             assert!(
                 !h.replace.contains(h.find),

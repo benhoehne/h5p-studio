@@ -3,6 +3,7 @@ use crate::css::process_stylesheet;
 use crate::{ExportError, ExportOptions, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use h5p_core::compat;
 use h5p_core::defaults::default_client_l10n;
 use h5p_core::libraries::{InstalledLibrary, LibraryStore};
 use h5p_core::manifest::{CoreAssetManifest, H5pAssetPaths};
@@ -216,6 +217,7 @@ pub fn build_export_bundle(
                 .map_err(|e| ExportError::MissingAsset(format!("{folder}/{}: {e}", js.path)))?;
             let text = fs::read_to_string(&p)
                 .map_err(|e| ExportError::MissingAsset(format!("{folder}/{}: {e}", js.path)))?;
+            let text = compat::apply_library(&dep.id.machine_name, &js.path, &text).unwrap_or(text);
             scripts_bundle.push_str(&format!(
                 "/*!@license {folder}/{} by {author} licensed under {license}*/\n",
                 js.path
@@ -256,6 +258,9 @@ pub fn build_export_bundle(
                 .map_err(|e| ExportError::MissingAsset(format!("{folder}/{}: {e}", css.path)))?;
             let text = fs::read_to_string(&p)
                 .map_err(|e| ExportError::MissingAsset(format!("{folder}/{}: {e}", css.path)))?;
+            // The same serve-time fixes the app's player gets (see `h5p_core::compat`).
+            let text =
+                compat::apply_library(&dep.id.machine_name, &css.path, &text).unwrap_or(text);
             styles_bundle.push_str(&format!(
                 "/*!@license {folder}/{} by {author} licensed under {license}*/\n",
                 css.path
