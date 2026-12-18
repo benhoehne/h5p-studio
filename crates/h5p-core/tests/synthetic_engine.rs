@@ -453,6 +453,11 @@ async fn player_and_editor_pages_include_client_error_reporter() {
     assert!(editor_html.contains("unhandledrejection"));
     assert!(editor_html.contains("keepalive:true"));
     assert!(editor_html.contains("reportInnerError"));
+    // The H5P editor frame gets a history entry with its URL, so WebKit sends a Referer from it
+    // (YouTube embeds need one, issue #11).
+    assert!(editor_html.contains(
+        "innerWin.history.replaceState(innerWin.history.state, '', innerWin.location.href);"
+    ));
     assert!(player_html.contains("externalDispatcher"));
     assert!(player_html.contains("h5p-xapi-event"));
 }
