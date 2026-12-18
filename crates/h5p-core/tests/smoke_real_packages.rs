@@ -134,6 +134,63 @@ fn format_dep_set(deps: &[LibraryDependency]) -> BTreeSet<String> {
     deps.iter().map(|d| d.id().folder_name()).collect()
 }
 
+/// Collects the `"library": "Name X.Y"` values anywhere in the content parameters, as folder names
+/// (`Name-X.Y`).
+fn used_libraries(params: &Value, out: &mut BTreeSet<String>) {
+    match params {
+        Value::Object(map) => {
+            for (key, val) in map {
+                match (key.as_str(), val) {
+                    ("library", Value::String(s)) if s.contains(' ') => {
+                        out.insert(s.replace(' ', "-"));
+                    }
+                    _ => used_libraries(val, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| used_libraries(v, out)),
+        _ => {}
+    }
+}
+
+/// Checks `preloadedDependencies` after a save. Saving recomputes them from the content (main
+/// library, every library used in the content, their preloaded dependency closure, plus add-ons
+/// such as H5P.MathDisplay), so libraries that the original h5p.json lists but the content never
+/// uses are legitimately dropped (e.g. H5P.TrueFalse in TEST_M01_Quiz.h5p: it is only an option in
+/// the Question Set editor, not in the content). The saved set must therefore (a) contain the main
+/// library, (b) contain every library used in the content, and (c) add nothing beyond the original
+/// set and add-ons.
+fn check_saved_dependencies(
+    orig: &BTreeSet<String>,
+    saved: &BTreeSet<String>,
+    main_folder: &str,
+    content: &Value,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if !saved.contains(main_folder) {
+        failures.push(format!(
+            "saved preloadedDependencies lack the main library `{main_folder}`: {saved:?}"
+        ));
+    }
+    let mut used = BTreeSet::new();
+    used_libraries(content, &mut used);
+    for lib in &used {
+        if !saved.contains(lib) {
+            failures.push(format!(
+                "saved preloadedDependencies lack `{lib}`, which the content uses: {saved:?}"
+            ));
+        }
+    }
+    for lib in saved.difference(orig) {
+        if !lib.starts_with("H5P.MathDisplay-") {
+            failures.push(format!(
+                "saved preloadedDependencies add `{lib}`, which is neither in the original nor an add-on"
+            ));
+        }
+    }
+    failures
+}
+
 async fn check_player_and_editor(
     app: &Router,
     sid: &str,
@@ -352,11 +409,12 @@ async fn run_fixture_smoke(fixture_name: &str, lib_set: LibrarySet) {
     println!(
         "[SMOKE] {fixture_name} ({lib_set:?}) preloadedDependencies orig={orig_deps:?} saved={saved_deps:?}"
     );
-    if saved_deps != orig_deps {
-        failures.push(format!(
-            "round-trip preloadedDependencies mismatch: expected {orig_deps:?}, got {saved_deps:?}"
-        ));
-    }
+    failures.extend(check_saved_dependencies(
+        &orig_deps,
+        &saved_deps,
+        &orig_h5p.main_library_id().unwrap().folder_name(),
+        &orig_content,
+    ));
 
     assert!(
         failures.is_empty(),
