@@ -304,7 +304,7 @@ impl InstalledLibrary {
 
     pub fn safe_file_path(&self, rel: &str) -> Result<PathBuf> {
         let clean = rel.trim_start_matches('/');
-        if clean.contains("..") {
+        if !crate::paths::is_plain_relative_path(clean) {
             return Err(H5pError::UnsafeArchivePath(PathBuf::from(rel)));
         }
         let full = self.dir.join(clean);

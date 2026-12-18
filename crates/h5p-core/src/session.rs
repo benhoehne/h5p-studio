@@ -935,7 +935,7 @@ fn promote_tmp_files(val: &mut Value, tmp_dir: &Path, content_dir: &Path) -> Res
             if let Some(Value::String(p)) = map.get_mut("path") {
                 if let Some(clean_rel) = p.strip_suffix("#tmp") {
                     let clean_rel = clean_rel.trim_start_matches('/');
-                    if clean_rel.contains("..") {
+                    if !crate::paths::is_plain_relative_path(clean_rel) {
                         return Err(H5pError::SaveFailed(format!(
                             "Uploaded file path is unsafe: {clean_rel}"
                         )));
