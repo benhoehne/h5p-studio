@@ -134,6 +134,21 @@ pub const HOTFIXES: &[Hotfix] = &[
                  https://github.com/h5p/h5p-editor-drag-question",
     },
     Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5P.DragNBar",
+            file: "styles/drag-n-bar.css",
+        },
+        find: "/* Display outline on label for h5p nil */\n",
+        replace: "/* H5P Studio: formulas on the editor canvas pass clicks on to their element. */\n\
+                  .h5peditor .h5p-dragnbar-element mjx-container {\n  pointer-events: none;\n}\n\n\
+                  /* Display outline on label for h5p nil (DragNBar) */\n",
+        reason: "H5P.MathDisplay builds with MathJax 4 (1.0.40 tested), whose accessibility explorer \
+                 stops click and dblclick events at the formula. In the Drag and Drop, Course \
+                 Presentation and Interactive Video editors (H5P.DragNBar elements), double-clicking \
+                 a formula then no longer opened the element for editing. MathJax 2 output is not \
+                 affected. https://github.com/h5p/h5p-drag-n-bar",
+    },
+    Hotfix {
         target: HotfixTarget::Core {
             file: "js/h5p-content-upgrade-process.js",
         },
@@ -423,6 +438,21 @@ mod tests {
             "H5P.Components",
             "dist/h5p-components.js"
         ));
+    }
+
+    #[test]
+    fn drag_n_bar_formulas_pass_clicks_to_their_element_in_the_editor() {
+        let shipped = "  opacity: 0.6;\n}\n\n/* Display outline on label for h5p nil */\n.h5p-dragnbar-element.h5p-nil-interaction.focused,\n";
+        let patched = apply_library("H5P.DragNBar", "styles/drag-n-bar.css", shipped)
+            .expect("hotfix applies");
+        assert!(patched.contains(
+            ".h5peditor .h5p-dragnbar-element mjx-container {\n  pointer-events: none;\n}\n"
+        ));
+        assert!(patched.ends_with(".h5p-dragnbar-element.h5p-nil-interaction.focused,\n"));
+        assert_eq!(
+            apply_library("H5P.DragNBar", "styles/drag-n-bar.css", &patched),
+            None
+        );
     }
 
     #[test]

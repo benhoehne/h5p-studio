@@ -93,6 +93,30 @@ MathJax 2's CommonHTML output builds a formula from nested spans (`.mjx-chtml` â
 
 Tests: unit tests in `compat.rs` against the shipped rules, `drag_and_drop_stylesheets_are_served_without_mathjax_span_rules` in `tests/library_hotfixes.rs` (CSS served patched as `text/css`), and `export_applies_the_library_hotfixes_the_player_gets` in `crates/h5p-export/tests/html_export.rs`.
 
+### 4. H5P.DragNBar: MathJax 4 formulas swallow double clicks in the editor (issue #9)
+
+| | |
+|---|---|
+| Target | library `H5P.DragNBar`, file `styles/drag-n-bar.css` (anchored on the comment `/* Display outline on label for h5p nil */`) |
+| Affected releases | H5P.MathDisplay builds that bundle MathJax 4 (1.0.40 tested; 1.0.50 is newer), together with any DragNBar-based editor: Drag and Drop, Course Presentation, Interactive Video |
+| Upstream | [h5p-drag-n-bar](https://github.com/h5p/h5p-drag-n-bar), [h5p-math-display](https://github.com/h5p/h5p-math-display) |
+
+**Symptoms.** With a recent MathDisplay installed, double-clicking a typeset formula on the editor canvas does nothing. Double-clicking beside the formula opens the element as usual.
+
+**Cause.** MathJax 4's accessibility explorer makes each formula (`mjx-container`) focusable and stops `click` and `dblclick` from bubbling up (`mousedown` still does). The editors open an element on a `dblclick` handler on the element, which never fires. MathJax 2 (the legacy MathDisplay 1.0.5) does not do this. MathDisplay builds with MathJax 3 were not tested.
+
+**Hotfix.** Adds one rule before the anchor comment:
+
+```css
+.h5peditor .h5p-dragnbar-element mjx-container {
+  pointer-events: none;
+}
+```
+
+Formulas on the editor canvas then pass clicks to their element, so double-clicking, dragging and resizing work as for plain text. `.h5peditor` keeps the player untouched. The anchor comment gets a suffix, so the replacement does not contain the snippet.
+
+**Verification.** MathDisplay 1.0.40 (MathJax 4.0.0), WebKit: double-clicking the formula in the first Drag and Drop element opened the text field after the hotfix and not before. The same edit-and-save check passed in the Course Presentation editor (WebKit) and the Interactive Video editor (Chromium), with MathDisplay 1.0.5 and 1.0.40.
+
 ## Verification for issue #2
 
 Reproduced and verified in Docker with Ubuntu 24.04 and WebKitGTK 2.52.6 (the reporter's version, the engine Tauri uses on Linux):
