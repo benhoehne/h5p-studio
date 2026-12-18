@@ -655,6 +655,48 @@ pub fn find_missing_addons<'a>(
         .collect()
 }
 
+/// Content types whose editor shows rendered content (the Drag & Drop canvas, slides, video
+/// interactions). H5P.MathDisplay is loaded with their editor so formulas are typeset as in the
+/// player. This is the list Lumi configures as `editorAddons` in h5p-nodejs-library.
+pub const MATH_DISPLAY_EDITOR_TARGETS: [&str; 3] = [
+    "H5P.DragQuestion",
+    "H5P.CoursePresentation",
+    "H5P.InteractiveVideo",
+];
+
+/// Returns the add-ons to load with the editor of `machine_name`, latest installed version of
+/// each: H5P.MathDisplay for [`MATH_DISPLAY_EDITOR_TARGETS`], and any library that declares
+/// `addTo.editor.machineNames` containing `machine_name` or `*` (an h5p-nodejs-library extension).
+pub fn find_editor_addons(
+    machine_name: &str,
+    view: &HashMap<LibraryId, InstalledLibrary>,
+) -> Vec<LibraryId> {
+    let mut out: Vec<LibraryId> = LibraryStore::latest_by_machine(view)
+        .into_iter()
+        .filter(|lib| lib.id.machine_name != machine_name)
+        .filter(|lib| {
+            let declared = lib
+                .meta
+                .add_to
+                .as_ref()
+                .and_then(|a| a.pointer("/editor/machineNames"))
+                .and_then(Value::as_array)
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|n| n == machine_name || n == "*")
+                });
+            declared
+                || (lib.id.machine_name == "H5P.MathDisplay"
+                    && MATH_DISPLAY_EDITOR_TARGETS.contains(&machine_name))
+        })
+        .map(|lib| lib.id.clone())
+        .collect();
+    out.sort();
+    out
+}
+
 pub fn resolve_package_libraries(
     main_lib: &LibraryId,
     params: &Value,

@@ -148,3 +148,59 @@ fn export_session_html_produces_standalone_index_and_prefixed_media() {
     assert!(html.contains("Test.Main 1.1"));
     assert!(html.contains(".h5p-theme-button { border-radius: 4px; }"));
 }
+
+#[test]
+fn export_applies_the_library_hotfixes_the_player_gets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_guard, ws) = {
+        // A user library dir with a Drag and Drop player whose span rule needs the
+        // MathJax hotfix (see h5p_core::compat).
+        let lib = tmp.path().join("H5P.DragQuestion-1.15");
+        fs::create_dir_all(lib.join("css")).unwrap();
+        fs::write(
+            lib.join("library.json"),
+            r#"{"title":"Drag and Drop","machineName":"H5P.DragQuestion","majorVersion":1,
+                "minorVersion":15,"patchVersion":37,"runnable":1,"embedTypes":["iframe"],
+                "preloadedJs":[{"path":"dq.js"}],"preloadedCss":[{"path":"css/dragquestion.css"}]}"#,
+        )
+        .unwrap();
+        fs::write(lib.join("semantics.json"), "[]").unwrap();
+        fs::write(lib.join("dq.js"), "/* dq */").unwrap();
+        fs::write(
+            lib.join("css/dragquestion.css"),
+            ".h5p-dragquestion .h5p-draggable p:not(.h5p-hidden-read),\n\
+             .h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read) {\n  width: 100%;\n}\n",
+        )
+        .unwrap();
+        let (guard, ws) = synthetic_workspace();
+        let mut paths = ws.assets.clone();
+        paths.user_libraries_dir = Some(tmp.path().to_path_buf());
+        let ws = WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap();
+        (guard, ws)
+    };
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "H5P.DragQuestion 1.15".into(),
+            params: json!({}),
+            metadata: json!({ "title": "Hotfix Test" }),
+        },
+    )
+    .unwrap();
+
+    let out_dir = tempfile::tempdir().unwrap();
+    export_session_html(
+        &ws,
+        &doc.session_id,
+        out_dir.path(),
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    let html = fs::read_to_string(out_dir.path().join("index.html")).unwrap();
+    assert!(
+        html.contains(".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read):not(:where(.MathJax_Preview,"),
+        "the exported stylesheet carries the MathJax hotfix"
+    );
+    assert!(!html.contains(".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read) {"));
+}

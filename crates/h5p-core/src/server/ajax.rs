@@ -1,4 +1,5 @@
 use crate::libraries::{InstalledLibrary, LibraryStore};
+use crate::package::find_editor_addons;
 use crate::server::AppState;
 use crate::types::LibraryId;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -219,6 +220,39 @@ async fn handle_content_type_cache(
     }
 }
 
+/// Appends a library's preloaded CSS and JS URLs, skipping URLs already listed.
+fn push_library_assets(
+    state: &AppState,
+    session_id: &str,
+    lib: &InstalledLibrary,
+    css: &mut Vec<String>,
+    js: &mut Vec<String>,
+) {
+    let dir = lib.id.folder_name();
+    let lv = format!(
+        "{}.{}.{}",
+        lib.id.major_version, lib.id.minor_version, lib.meta.patch_version
+    );
+    for style in &lib.meta.preloaded_css {
+        let u = state.prefixed(&format!(
+            "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+            style.path
+        ));
+        if !css.contains(&u) {
+            css.push(u);
+        }
+    }
+    for script in &lib.meta.preloaded_js {
+        let u = state.prefixed(&format!(
+            "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
+            script.path
+        ));
+        if !js.contains(&u) {
+            js.push(u);
+        }
+    }
+}
+
 async fn handle_get_library(
     state: AppState,
     session_id: String,
@@ -278,29 +312,7 @@ async fn handle_get_library(
         let mut translations = Map::new();
 
         for dep in &deps {
-            let dir = dep.id.folder_name();
-            let lv = format!(
-                "{}.{}.{}",
-                dep.id.major_version, dep.id.minor_version, dep.meta.patch_version
-            );
-            for style in &dep.meta.preloaded_css {
-                let u = state.prefixed(&format!(
-                    "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
-                    style.path
-                ));
-                if !css.contains(&u) {
-                    css.push(u);
-                }
-            }
-            for script in &dep.meta.preloaded_js {
-                let u = state.prefixed(&format!(
-                    "/h5p/libraries/{session_id}/{dir}/{}?version={lv}",
-                    script.path
-                ));
-                if !js.contains(&u) {
-                    js.push(u);
-                }
-            }
+            push_library_assets(&state, &session_id, dep, &mut css, &mut js);
             if let Some(raw) = dep
                 .read_language_raw(&lang)
                 .or_else(|| dep.read_language_raw("en"))
@@ -310,6 +322,21 @@ async fn handle_get_library(
                         translations.insert(dep.id.machine_name.clone(), parsed);
                     }
                 }
+            }
+        }
+
+        // Editor add-ons (e.g. H5P.MathDisplay for the Drag & Drop editor) come after the
+        // library's own assets, with their dependencies first. The library-meta cache is cleared
+        // whenever the session's library view changes, so a later install is picked up.
+        let addons = find_editor_addons(&lib.id.machine_name, &view);
+        if !addons.is_empty() {
+            let (addon_deps, missing_addon_deps) =
+                LibraryStore::collect_dependencies(&view, &addons, false, false);
+            for id in &missing_addon_deps {
+                tracing::warn!(session_id = %session_id, library = %id, "Missing dependency of an editor add-on");
+            }
+            for dep in &addon_deps {
+                push_library_assets(&state, &session_id, dep, &mut css, &mut js);
             }
         }
 

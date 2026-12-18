@@ -694,6 +694,8 @@ impl WorkspaceManager {
         s.library_set = set;
         s.library_view = libs.merged_view(set, Some(&s.embedded_libraries));
         s.persist_metadata();
+        // Library data (and editor add-ons) were cached for the old view.
+        self.library_meta_cache.write().clear();
         Ok(s.summary(libs.count(set), libs.has_v128_overlay()))
     }
 

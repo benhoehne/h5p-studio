@@ -72,12 +72,20 @@ fn resolve_editor_language(editor_dir: &std::path::Path, requested: &str) -> Str
 
 /// Default MathJax 2 settings of the legacy `H5P.MathDisplay` (<= 1.0.x, `scripts/mathdisplay.js`).
 /// Legacy versions do not merge their defaults into a supplied renderer config, so it must be complete.
-fn legacy_math_display_mathjax_config() -> serde_json::Value {
+/// MathJax 2 reads `ignoreClass` as a regular expression. In the editor, CKEditor 5 edits text in a
+/// `.ck-editor__editable` element next to the hidden `.ckeditor` field, so both are ignored there:
+/// formulas in a text field being edited must stay plain LaTeX.
+fn legacy_math_display_mathjax_config(for_editor: bool) -> serde_json::Value {
+    let ignore_class = if for_editor {
+        "ckeditor|ck-editor__editable"
+    } else {
+        "ckeditor"
+    };
     json!({
         "extensions": ["tex2jax.js"],
         "showMathMenu": false,
         "jax": ["input/TeX", "output/CommonHTML"],
-        "tex2jax": { "ignoreClass": "ckeditor" },
+        "tex2jax": { "ignoreClass": ignore_class },
         "messageStyle": "none"
     })
 }
@@ -88,12 +96,13 @@ fn legacy_math_display_mathjax_config() -> serde_json::Value {
 /// versions (`dist/h5p-math-display.js`) bundle MathJax 3 and must be left alone: they would merge
 /// a MathJax 2 config into their MathJax 3 config. Any unknown layout is left alone too. Returns
 /// `None` when the content has no legacy MathDisplay or no local MathJax is available.
-fn math_display_library_config(
+fn math_display_library_config<'a>(
     state: &AppState,
-    ordered_libs: &[crate::libraries::InstalledLibrary],
+    libs: impl IntoIterator<Item = &'a crate::libraries::InstalledLibrary>,
+    for_editor: bool,
 ) -> Option<serde_json::Value> {
     state.workspace.assets.mathjax_dir.as_ref()?;
-    let legacy = ordered_libs.iter().any(|l| {
+    let legacy = libs.into_iter().any(|l| {
         l.id.machine_name == "H5P.MathDisplay"
             && l.meta
                 .preloaded_js
@@ -103,7 +112,7 @@ fn math_display_library_config(
     legacy.then(|| {
         json!({ "H5P.MathDisplay": { "renderer": { "mathjax": {
             "src": state.prefixed("/h5p/mathjax/MathJax.js"),
-            "config": legacy_math_display_mathjax_config()
+            "config": legacy_math_display_mathjax_config(for_editor)
         } } } })
     })
 }
@@ -247,7 +256,7 @@ pub async fn render_player(
         }
     });
 
-    if let Some(cfg) = math_display_library_config(&state, &ordered_libs) {
+    if let Some(cfg) = math_display_library_config(&state, &ordered_libs, false) {
         integration["libraryConfig"] = cfg;
     }
 
@@ -306,9 +315,13 @@ pub async fn render_editor(
     );
     let lang_script_rel = format!("language/{lang}.js");
 
-    let (h5p_json, content_json) = {
+    let (h5p_json, content_json, library_view) = {
         let s = session_arc.read();
-        (s.h5p_json.clone(), s.content_json.clone())
+        (
+            s.h5p_json.clone(),
+            s.content_json.clone(),
+            std::sync::Arc::clone(&s.library_view),
+        )
     };
 
     let initial_library = h5p_json
@@ -349,7 +362,7 @@ pub async fn render_editor(
         iframe_js.push(state.prefixed(&format!("/h5p/editor/{lang_script_rel}?version={ver}")));
     }
 
-    let integration = json!({
+    let mut integration = json!({
         "url": state.prefixed("/h5p"),
         "urlLibraries": state.prefixed(&format!("/h5p/libraries/{session_id}")),
         "libraryUrl": state.prefixed("/h5p/core/js"),
@@ -385,6 +398,14 @@ pub async fn render_editor(
             "enableContentHub": false
         }
     });
+    // The editors of some content types load H5P.MathDisplay as an add-on (see
+    // `find_editor_addons`); a legacy version needs the local MathJax here, as in the player.
+    let latest_math_display = crate::libraries::LibraryStore::latest_by_machine(&library_view)
+        .into_iter()
+        .filter(|l| l.id.machine_name == "H5P.MathDisplay");
+    if let Some(cfg) = math_display_library_config(&state, latest_math_display, true) {
+        integration["libraryConfig"] = cfg;
+    }
 
     let host_styles: Vec<String> = manifest
         .core_styles
