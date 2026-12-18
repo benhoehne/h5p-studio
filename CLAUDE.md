@@ -50,13 +50,9 @@ is needed for npm inside `cmd /c` chains). The first run with Rust 1.87 took abo
 
 The tests that need the real H5P assets and `tests/fixtures/` (gitignored, filled by the scripts in `scripts/`)
 are `#[ignore]`d. CI never runs them. Run `cargo +1.87.0 test --workspace --no-fail-fast -- --ignored` when a
-change touches packages, the server or export. Known failures **on `main`** as of 2026-12-16, not caused by
-current work:
+change touches packages, the server or export. No known failures on `main` as of 2026-12-18, except the one
+below.
 
-- `smoke_question_set_v128` / `_classic`: round trip drops `H5P.TrueFalse-1.8` from `preloadedDependencies`.
-- `export_all_four_real_fixtures_to_html_and_scorm12_…`: `TEST_M01_SlideDeck.h5p` keeps an unresolved
-  `../fonts/` `url()` in the HTML.
-
-Also fails, because of the local assets rather than the code: `round_trip_real_v128_package_and_http_routes`
+Fails because of the local assets rather than the code: `round_trip_real_v128_package_and_http_routes`
 expects ≥ 150 bundled v128 libraries, and this Mac has 146 (`assets/h5p/libraries-v128`). With the threshold
 lowered locally, the rest of it passed on the PR #3 branch.

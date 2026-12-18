@@ -20,6 +20,47 @@ fn real_workspace() -> WorkspaceManager {
     WorkspaceManager::new(paths, manifest).expect("real workspace init")
 }
 
+/// File names of fonts that exist at `<Library>/fonts/<file>`, in the package and in the
+/// installed V128 libraries.
+fn shipped_font_files(pkg_path: &std::path::Path) -> HashSet<String> {
+    fn lib_font(path: &str) -> Option<String> {
+        let parts: Vec<&str> = path.split('/').collect();
+        match parts.as_slice() {
+            [_, "fonts", file] if !file.is_empty() => Some((*file).to_string()),
+            _ => None,
+        }
+    }
+    let mut out = HashSet::new();
+    let mut archive = ZipArchive::new(File::open(pkg_path).unwrap()).unwrap();
+    for i in 0..archive.len() {
+        if let Some(f) = lib_font(archive.by_index(i).unwrap().name()) {
+            out.insert(f);
+        }
+    }
+    let libs = repo_root().join("assets/h5p/libraries-v128");
+    for lib in fs::read_dir(libs).into_iter().flatten().flatten() {
+        let fonts = lib.path().join("fonts");
+        for font in fs::read_dir(fonts).into_iter().flatten().flatten() {
+            if font.path().is_file() {
+                out.insert(font.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out
+}
+
+/// File names of all `../fonts/<file>` references left in the HTML (query and fragment cut off).
+fn relative_font_urls(html: &str) -> HashSet<String> {
+    html.match_indices("../fonts/")
+        .map(|(i, m)| {
+            html[i + m.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "needs real H5P Core 1.28 assets and fixtures; run scripts/ first"]
 fn export_all_four_real_fixtures_to_html_and_scorm12_with_xsd_and_nesting_checks() {
@@ -61,10 +102,20 @@ fn export_all_four_real_fixtures_to_html_and_scorm12_with_xsd_and_nesting_checks
             html.contains(".h5p-theme-button") || html.contains("--h5p-theme-"),
             "{filename}: Core 1.28 theme CSS missing"
         );
-        // Verify zero un-inlined local font URLs remain
+        // Every `../fonts/<file>` url() that points to a font the library ships (at
+        // `<Library>/fonts/<file>`) must be inlined. url()s to fonts that no library ships at
+        // that place stay as they are: H5P.SlideDeck-1.0's SlideDeck.css refers to
+        // `../fonts/source-sans-pro-v13-latin-*`, but the package ships those under dist/fonts/.
+        let resolvable = shipped_font_files(&pkg_path);
         assert!(
-            !html.contains("../fonts/"),
-            "{filename}: unresolved relative ../fonts/ url() remained in HTML"
+            resolvable.contains("h5p.woff"),
+            "{filename}: test setup: FontIcons fonts not found, the check would pass vacuously"
+        );
+        let left = relative_font_urls(&html);
+        let not_inlined: Vec<&String> = left.iter().filter(|f| resolvable.contains(*f)).collect();
+        assert!(
+            not_inlined.is_empty(),
+            "{filename}: ../fonts/ url() to existing font files remained in HTML: {not_inlined:?}"
         );
         if expects_media {
             assert!(
