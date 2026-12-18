@@ -827,10 +827,20 @@ async fn pick_zip_target(
     let mut path = file_path
         .into_path()
         .map_err(|e| format!("Selected export target is not a local path: {e}"))?;
-    if path.extension().is_none() {
-        path.set_extension("zip");
+    if !has_zip_extension(&path) {
+        let mut name = path.into_os_string();
+        name.push(".zip");
+        path = PathBuf::from(name);
     }
     Ok(Some(path))
+}
+
+/// True when the path already ends in `.zip` (case-insensitive). A name like `Lesson 1.2`
+/// has the extension `2`, so it still needs `.zip` appended.
+fn has_zip_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
 }
 
 #[tauri::command]
@@ -1091,6 +1101,17 @@ pub async fn check_for_updates(
 mod tests {
     use super::*;
     use h5p_core::{CoreAssetManifest, H5pAssetPaths};
+
+    #[test]
+    fn zip_extension_is_appended_unless_already_present() {
+        assert!(has_zip_extension(Path::new("/x/a.zip")));
+        assert!(has_zip_extension(Path::new("/x/a.ZIP")));
+        assert!(has_zip_extension(Path::new("a.Zip")));
+        assert!(!has_zip_extension(Path::new("/x/Lesson 1.2")));
+        assert!(!has_zip_extension(Path::new("/x/lesson")));
+        assert!(!has_zip_extension(Path::new("/x/lesson.zip.bak")));
+        assert!(!has_zip_extension(Path::new("/x/.zip")));
+    }
 
     fn test_workspace() -> WorkspaceManager {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../h5p-core/tests/data");

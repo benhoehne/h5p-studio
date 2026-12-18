@@ -778,9 +778,11 @@ function syncExportDialogFields() {
   $expBrandColor.disabled = !$expUseBrand.checked;
 }
 
-function openExportDialog(defaultFormat: 'scorm' | 'html') {
+type ExportFormat = 'scorm' | 'html' | 'htmlzip';
+
+function openExportDialog(format: ExportFormat) {
   if (!currentDoc) return;
-  $expFormat.value = defaultFormat;
+  $expFormat.value = format;
   const chosen = appSettings.editorLanguage || 'auto';
   const uiLang = (chosen === 'auto' ? (navigator.language || 'en').slice(0, 2) : chosen).toLowerCase();
   if (['en', 'de', 'fr', 'es'].includes(uiLang)) {
@@ -794,7 +796,7 @@ function openExportDialog(defaultFormat: 'scorm' | 'html') {
 
 async function runExportFromDialog() {
   if (!currentDoc) return;
-  const format = $expFormat.value as 'scorm' | 'html' | 'htmlzip';
+  const format = $expFormat.value as ExportFormat;
   const mastery = Math.max(0, Math.min(100, parseInt($expMastery.value, 10) || 0));
   const maxWidth = parseInt($expMaxWidth.value, 10);
   const marginX = Math.max(0, parseInt($expMarginX.value, 10) || 0);
@@ -1060,6 +1062,7 @@ async function init() {
       case 'file_save_as': void doSave(true); break;
       case 'file_export_scorm': openExportDialog('scorm'); break;
       case 'file_export_html': openExportDialog('html'); break;
+      case 'file_export_htmlzip': openExportDialog('htmlzip'); break;
       case 'view_edit': void setViewMode('edit'); break;
       case 'view_preview': void setViewMode('preview'); break;
       case 'view_split': void setViewMode('split'); break;

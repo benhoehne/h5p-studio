@@ -89,6 +89,13 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
         true,
         Some("CmdOrCtrl+Shift+E"),
     )?;
+    let file_export_htmlzip = MenuItem::with_id(
+        app,
+        "file_export_htmlzip",
+        "Export to Standalone HTML (.zip)…",
+        true,
+        None::<&str>,
+    )?;
     #[cfg(target_os = "macos")]
     let file_menu = Submenu::with_items(
         app,
@@ -104,6 +111,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
             &PredefinedMenuItem::separator(app)?,
             &file_export_scorm,
             &file_export_html,
+            &file_export_htmlzip,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, None)?,
         ],
@@ -123,6 +131,7 @@ pub fn build_menu(app: &AppHandle, recent_files: &[String]) -> tauri::Result<Men
             &PredefinedMenuItem::separator(app)?,
             &file_export_scorm,
             &file_export_html,
+            &file_export_htmlzip,
             &PredefinedMenuItem::separator(app)?,
             &app_settings,
             &app_check_updates,

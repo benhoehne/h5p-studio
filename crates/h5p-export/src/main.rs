@@ -1,5 +1,7 @@
 use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
-use h5p_export::{export_session_html, export_session_scorm12, ExportOptions};
+use h5p_export::{
+    export_session_html, export_session_html_zip, export_session_scorm12, ExportOptions,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,6 +10,7 @@ use std::process::ExitCode;
 enum CliFormat {
     Scorm,
     Html,
+    HtmlZip,
     Both,
 }
 
@@ -26,7 +29,7 @@ fn print_help() {
          OPTIONS:\n  \
            -i, --input <path>         Input .h5p file or directory of .h5p files (required)\n  \
            -o, --output <path>        Output directory (required)\n  \
-           -f, --format <type>        scorm | external | html | both (default: both)\n  \
+           -f, --format <type>        scorm | external | html | htmlzip | both (default: both = html + scorm)\n  \
            -m, --masteryScore <0-100> SCORM mastery score (default: 75)\n  \
            -l, --language <code>      Player language (default: en)\n  \
            -c, --css <path>           Extra CSS file appended to exports\n  \
@@ -39,6 +42,16 @@ fn print_help() {
            --showEmbed                Show Embed button in HTML export\n  \
            -h, --help                 Show this help"
     );
+}
+
+fn parse_format(v: &str) -> Result<CliFormat, String> {
+    match v.to_ascii_lowercase().as_str() {
+        "scorm" => Ok(CliFormat::Scorm),
+        "external" | "html" => Ok(CliFormat::Html),
+        "htmlzip" | "html-zip" => Ok(CliFormat::HtmlZip),
+        "both" => Ok(CliFormat::Both),
+        _ => Err(format!("Invalid --format value: {v}")),
+    }
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
@@ -67,12 +80,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
             "-o" | "--output" => output = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "-f" | "--format" => {
                 let v = next_val(&mut i, flag)?;
-                format = match v.to_ascii_lowercase().as_str() {
-                    "scorm" => CliFormat::Scorm,
-                    "external" | "html" => CliFormat::Html,
-                    "both" => CliFormat::Both,
-                    _ => return Err(format!("Invalid --format value: {v}")),
-                };
+                format = parse_format(&v)?;
             }
             "-m" | "--masteryScore" => {
                 let v = next_val(&mut i, flag)?;
@@ -206,6 +214,11 @@ fn main() -> ExitCode {
                 export_session_html(&ws, &doc.session_id, &html_dir, &parsed.options)
                     .map_err(|e| e.to_string())?;
             }
+            if parsed.format == CliFormat::HtmlZip {
+                let html_zip = pkg_out.join("HTML-ZIP").join(format!("{stem}.zip"));
+                export_session_html_zip(&ws, &doc.session_id, &html_zip, &parsed.options)
+                    .map_err(|e| e.to_string())?;
+            }
             if matches!(parsed.format, CliFormat::Scorm | CliFormat::Both) {
                 let scorm_zip = pkg_out.join("SCORM").join(format!("{stem}.zip"));
                 export_session_scorm12(&ws, &doc.session_id, &scorm_zip, &parsed.options)
@@ -227,5 +240,21 @@ fn main() -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_values_parse() {
+        assert_eq!(parse_format("htmlzip"), Ok(CliFormat::HtmlZip));
+        assert_eq!(parse_format("HTML-ZIP"), Ok(CliFormat::HtmlZip));
+        assert_eq!(parse_format("html"), Ok(CliFormat::Html));
+        assert_eq!(parse_format("external"), Ok(CliFormat::Html));
+        assert_eq!(parse_format("scorm"), Ok(CliFormat::Scorm));
+        assert_eq!(parse_format("both"), Ok(CliFormat::Both));
+        assert!(parse_format("zip").is_err());
     }
 }

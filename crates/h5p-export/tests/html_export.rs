@@ -308,30 +308,48 @@ fn export_session_html_zip_matches_folder_layout() {
         .collect();
     assert_eq!(leftovers, vec!["export.zip".to_string()]);
 
-    let mut archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
-    let names: HashSet<String> = archive.file_names().map(str::to_string).collect();
-    assert_eq!(
-        names,
-        HashSet::from([
-            "index.html".to_string(),
-            "index/images/photo.png".to_string()
-        ])
-    );
+    // Same session exported as a folder: the ZIP must hold exactly the same files.
+    let folder = out_dir.path().join("folder");
+    export_session_html(&ws, &doc.session_id, &folder, &ExportOptions::default()).unwrap();
+    let mut folder_files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+    for entry in walkdir::WalkDir::new(&folder) {
+        let entry = entry.unwrap();
+        if entry.file_type().is_file() {
+            let rel = entry
+                .path()
+                .strip_prefix(&folder)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            folder_files.insert(rel, fs::read(entry.path()).unwrap());
+        }
+    }
 
-    let mut html = String::new();
-    archive
-        .by_name("index.html")
-        .unwrap()
-        .read_to_string(&mut html)
-        .unwrap();
+    let mut archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut zip_files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+    for i in 0..archive.len() {
+        let mut f = archive.by_index(i).unwrap();
+        if f.is_dir() {
+            continue;
+        }
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).unwrap();
+        zip_files.insert(f.name().to_string(), buf);
+    }
+    assert_eq!(
+        zip_files.keys().collect::<Vec<_>>(),
+        folder_files.keys().collect::<Vec<_>>()
+    );
+    assert!(zip_files.contains_key("index.html"));
+    assert_eq!(zip_files["index/images/photo.png"], b"PNGDATA");
+    for (name, bytes) in &folder_files {
+        // index.html carries a random content id, so only media is compared byte for byte
+        if name != "index.html" {
+            assert_eq!(&zip_files[name], bytes, "{name} differs");
+        }
+    }
+
+    let html = String::from_utf8(zip_files["index.html"].clone()).unwrap();
     assert!(html.contains("H5PIntegration ="));
     assert!(html.contains("index/images/photo.png"));
-
-    let mut media = Vec::new();
-    archive
-        .by_name("index/images/photo.png")
-        .unwrap()
-        .read_to_end(&mut media)
-        .unwrap();
-    assert_eq!(media, b"PNGDATA");
 }

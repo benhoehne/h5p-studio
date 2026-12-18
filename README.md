@@ -11,7 +11,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - Multi-window editing with native macOS/Windows/Linux menus, recent files, drag-and-drop, crash recovery, and unsaved-changes protection
   - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — no third-party content type libraries are bundled in the installer; libraries are loaded on demand from the H5P Content Type Hub (`https://api.h5p.org/v1`) and cached locally for full offline editing
 - **Native SCORM 1.2 & Standalone HTML Export (`crates/h5p-export`)**
-  - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`) or **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`)
+  - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`), **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`) or **File → Export to Standalone HTML (.zip)…** (one `.zip` with `index.html` + `index/<media>`)
   - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and clean-room `h5p-adaptor.js`
   - Also ships as a fast standalone batch CLI (`h5p-export`)
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
@@ -54,7 +54,7 @@ Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** wi
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support
   - Serve-time compatibility hotfixes for known bugs in third-party H5P code (`compat.rs`), applied only to the served files, never to disk or saved packages — see [`docs/compat-hotfixes.md`](./docs/compat-hotfixes.md)
-- **`crates/h5p-export`** — Native Rust exporter library & CLI (`h5p-export`) for Standalone HTML and SCORM 1.2 `.zip` packages.
+- **`crates/h5p-export`** — Native Rust exporter library & CLI (`h5p-export`) for Standalone HTML (folder or `.zip`) and SCORM 1.2 `.zip` packages.
 - **`crates/app-tauri`** — Tauri v2 desktop shell for macOS, Windows, and Linux with native menus, dialogs, single-instance handling, and file associations.
 - **`ui/`** — Lightweight TypeScript + Vite frontend (~36 kB JS + ~12 kB CSS) styled in the evoltas / SkillPilot design language (`Montserrat` + `Source Sans Pro`).
 
@@ -131,6 +131,13 @@ cargo run --release -p h5p-export -- \
   --assets ./assets/h5p \
   --format html \
   --output ./out/module-html \
+  ./input/module.h5p
+
+# Export an .h5p package to Standalone HTML as one .zip (same layout as the folder)
+cargo run --release -p h5p-export -- \
+  --assets ./assets/h5p \
+  --format htmlzip \
+  --output ./out/module-htmlzip \
   ./input/module.h5p
 ```
 
