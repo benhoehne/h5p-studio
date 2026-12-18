@@ -31,6 +31,15 @@
 
   const editor = new H5PEditor.Editor(cfg.library, cfg.params, mountEl, function () {
     const innerWin = this;
+    // H5P writes the editor into an about:blank frame with document.write. WebKit (WKWebView,
+    // WebKitGTK) then updates the frame's document URL but keeps about:blank as the source of the
+    // Referer header, so requests from the frame carry none. YouTube refuses embeds without a
+    // Referer ("Error 153", issue #11). Replacing the frame's history entry with its own URL makes
+    // WebKit take the referrer from that URL, as Chromium already does. The default
+    // strict-origin-when-cross-origin policy sends only the origin to other sites.
+    try {
+      innerWin.history.replaceState(innerWin.history.state, '', innerWin.location.href);
+    } catch (_) {}
     window.parent.postMessage({ type: 'h5p-editor-ready' }, '*');
     try {
       const reportInnerError = function (msg, url, line) {
