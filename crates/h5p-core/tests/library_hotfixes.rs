@@ -262,3 +262,58 @@ async fn content_upgrade_process_is_served_without_clamped_timers() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn drag_and_drop_stylesheets_are_served_without_mathjax_span_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace_with_drag_question_editor(tmp.path());
+    let rule = ".h5p-theme .h5p-draggable span:not(.h5p-hidden-read){display:block;line-height:1}";
+    write_library(
+        tmp.path(),
+        "H5P.Components-1.0",
+        json!({
+            "title": "Components", "machineName": "H5P.Components",
+            "majorVersion": 1, "minorVersion": 0, "patchVersion": 97, "runnable": 0,
+            "preloadedCss": [{ "path": "dist/h5p-components.css" }]
+        }),
+        &[],
+    );
+    std::fs::create_dir_all(tmp.path().join("H5P.Components-1.0/dist")).unwrap();
+    std::fs::write(
+        tmp.path()
+            .join("H5P.Components-1.0/dist/h5p-components.css"),
+        rule,
+    )
+    .unwrap();
+    ws.rescan_libraries().unwrap();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let app = h5p_core::server::build_router(ws, TEST_SECRET, TEST_HOST);
+
+    let (status, headers, body) = get(
+        &app,
+        &format!(
+            "/{TEST_SECRET}/h5p/libraries/{}/H5P.Components-1.0/dist/h5p-components.css?version=1.0.97",
+            doc.session_id
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.starts_with(
+            ".h5p-theme .h5p-draggable span:not(.h5p-hidden-read):not(:where(.MathJax_Preview,"
+        ),
+        "{body}"
+    );
+    assert!(body.ends_with("{display:block;line-height:1}"), "{body}");
+    let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(content_type.starts_with("text/css"), "{content_type}");
+    assert_eq!(
+        std::fs::read_to_string(
+            tmp.path()
+                .join("H5P.Components-1.0/dist/h5p-components.css")
+        )
+        .unwrap(),
+        rule,
+        "the file on disk is not modified"
+    );
+}

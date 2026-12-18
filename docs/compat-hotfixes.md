@@ -1,6 +1,6 @@
 # Serve-time compatibility hotfixes (`crates/h5p-core/src/compat.rs`)
 
-H5P Studio runs third-party JavaScript it does not maintain: H5P Core, the H5P Editor, and the content type libraries users install from the Hub or from `.h5p` files. When an upstream release breaks editing and no fixed release exists yet, H5P Studio can correct the code **in the HTTP response of its loopback server**. This document explains how that works, lists the current hotfixes, and describes how to add or retire one.
+H5P Studio runs third-party JavaScript it does not maintain: H5P Core, the H5P Editor, and the content type libraries users install from the Hub or from `.h5p` files. When an upstream release breaks editing and no fixed release exists yet, H5P Studio can correct the code **in the HTTP response of its loopback server** and in its HTML and SCORM exports. This document explains how that works, lists the current hotfixes, and describes how to add or retire one.
 
 ## How it works
 
@@ -9,7 +9,8 @@ H5P Studio runs third-party JavaScript it does not maintain: H5P Core, the H5P E
   - an exact `find` snippet and its `replace` text;
   - a `reason` with upstream links.
 - When the server sends a targeted file, it replaces the snippet (first occurrence). If the snippet is not in the file, the file is sent unchanged. A hotfix therefore does nothing for older releases that never had the bug, and nothing for newer releases in which upstream fixed it.
-- Only the HTTP response changes. Library folders on disk, saved `.h5p` packages and HTML/SCORM exports contain the original files.
+- Library folders on disk and saved `.h5p` packages keep the original files. HTML and SCORM exports inline the patched library files (`build_export_bundle` in `crates/h5p-export/src/bundle.rs`), so exported content behaves like the app's preview. Core hotfixes don't reach exports: the patched core file is editor-only.
+- Hotfixes may target JavaScript or CSS files.
 - Where the patching happens (`crates/h5p-core/src/server/mod.rs`):
   - library files: `serve_library_file` → `serve_library_asset`, for both the session route `/h5p/libraries/{session}/{lib}/{file}` and the global route `/h5p/libraries/{lib}/{file}`;
   - core files: `build_router` adds one explicit route per `compat::core_files()` entry, ahead of the plain `ServeDir` for `/h5p/core`.
@@ -59,6 +60,39 @@ The rest of the upstream code works unchanged and calls `setDragHandleVisibility
 
 **Hotfix.** `asyncSerial` moves on with a `MessageChannel` task instead. Like a timer, that is a real task, so the stack still clears, but it has no minimum delay (falls back to `setTimeout` without `MessageChannel`). The same upgrade now takes 0.76 s in WebKitGTK and about 76 ms in Chromium. Upgrade scripts, their order and their results are unchanged.
 
+### 3. Drag and Drop styles: span rules that hit MathJax formulas (issues #1, #9)
+
+| | |
+|---|---|
+| Targets | `H5P.Components` `dist/h5p-components.css`, `H5P.DragQuestion` `css/dragquestion.css`, `H5PEditor.DragQuestion` `H5PEditor.DragQuestion.css` (three rules) |
+| Affected releases | the "new design" releases: H5P.Components 1.0 (1.0.97 at the time of writing), H5P.DragQuestion 1.15 (1.15.37), H5PEditor.DragQuestion 1.10 (1.10.27) |
+| Upstream | [h5p-components](https://github.com/h5p/h5p-components), [h5p-drag-question](https://github.com/h5p/h5p-drag-question), [h5p-editor-drag-question](https://github.com/h5p/h5p-editor-drag-question); no upstream issue yet. Drupal shows the same problem. |
+
+**Symptoms.** LaTeX formulas in Drag and Drop elements, typeset by H5P.MathDisplay 1.0 (MathJax 2), are torn apart: parts of a formula land on separate lines and the formula spills out of its element. It shows in the player for content that uses DragQuestion 1.15 (H5P Studio upgrades content to it on save) and on the editor canvas.
+
+**Cause.** These rules style every `span` inside a draggable:
+
+| File | Selector | What breaks formulas |
+|---|---|---|
+| `dist/h5p-components.css` | `.h5p-theme .h5p-draggable span:not(.h5p-hidden-read)` | `display: block`, `line-height: 1`, padding |
+| `css/dragquestion.css` | `.h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read)` | `display: inline-block`, `width: 100%`, `line-height: 1`, padding |
+| `H5PEditor.DragQuestion.css` | `.h5p-dragquestion-editor .h5p-draggable span` | `display: inline-block`, `width: 100%`, `line-height: 1` |
+| `H5PEditor.DragQuestion.css` | `.h5p-dq-element .h5p-draggable span` | padding |
+| `H5PEditor.DragQuestion.css` | `.h5p-dq-element span` | `line-height: 1em` |
+
+MathJax 2's CommonHTML output builds a formula from nested spans (`.mjx-chtml` → `.mjx-math` → `.mjx-mrow` → …) and relies on its own `display`, `line-height` and padding for them. The rules above are more specific than MathJax's, so every nested span became a block or a full-width box, with padding added at each level.
+
+**Hotfix.** Each of the five selectors gets `:not(:where(.MathJax_Preview,.MathJax_CHTML,.MathJax_CHTML *,.MathJax,.MathJax *,.MathJax_SVG,.MathJax_SVG *))` (macro `not_mathjax!` in `compat.rs`), which excludes the output of every MathJax 2 renderer. `:where()` adds no specificity, so for all other spans each rule wins exactly where it won before. MathDisplay 1.0.50+ (MathJax 3) renders into `mjx-*` custom elements, which these rules never matched.
+
+**Verification.** A Drag and Drop task built from the issue #2 quiz (19 elements, 10 with LaTeX), measured in WebKit and Chromium (formula box against element box):
+
+| | Without the hotfix | With the hotfix |
+|---|---|---|
+| Player, DragQuestion 1.15 | 10 of 10 formulas outside their element | 0 of 10 |
+| Editor canvas (MathDisplay loaded as editor add-on) | 10 of 10 outside | 0 of 10 |
+
+Tests: unit tests in `compat.rs` against the shipped rules, `drag_and_drop_stylesheets_are_served_without_mathjax_span_rules` in `tests/library_hotfixes.rs` (CSS served patched as `text/css`), and `export_applies_the_library_hotfixes_the_player_gets` in `crates/h5p-export/tests/html_export.rs`.
+
 ## Verification for issue #2
 
 Reproduced and verified in Docker with Ubuntu 24.04 and WebKitGTK 2.52.6 (the reporter's version, the engine Tauri uses on Linux):
@@ -81,7 +115,7 @@ Automated tests:
 1. Reproduce the bug and find the upstream issue or PR. Prefer an upstream fix; use a hotfix only when users are blocked until upstream releases one.
 2. Choose the smallest `find` snippet that is unique and specific to the buggy code. Include surrounding text (for example a comment line) when the statement alone is ambiguous. The replacement must not contain the snippet; the `hotfixes_are_well_formed` test checks this.
 3. Keep the replacement behaviour-preserving for content the upstream code already handled. Explain the reason and link upstream in `reason`.
-4. Add a unit test with the real upstream text, and extend `tests/library_hotfixes.rs` if a new kind of target is involved.
+4. Add a unit test with the real upstream text, and extend `tests/library_hotfixes.rs` if a new kind of target or file type is involved.
 5. Check that the snippet occurs exactly once in the real file (library from the Hub, or core from `scripts/fetch-h5p-core.sh`).
 6. Document it in this file.
 
