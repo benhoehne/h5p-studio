@@ -431,7 +431,7 @@ pub fn write_h5p_package_atomic(
         let mut entries_written: usize = 0;
 
         zip.start_file("h5p.json", opts)?;
-        zip.write_all(&serde_json::to_vec_pretty(h5p_json)?)?;
+        zip.write_all(&serde_json::to_vec_pretty(&h5p_json.to_package_json()?)?)?;
         entries_written += 1;
 
         if content_dir.is_dir() {
@@ -513,18 +513,6 @@ fn add_dir_to_zip(
     opts: SimpleFileOptions,
     allowed_files: Option<&HashSet<String>>,
 ) -> Result<usize> {
-    let kept_dirs: Option<HashSet<String>> = allowed_files.map(|files| {
-        let mut dirs = HashSet::new();
-        for f in files {
-            let mut cur = f.as_str();
-            while let Some((parent, _)) = cur.rsplit_once('/') {
-                dirs.insert(parent.to_string());
-                cur = parent;
-            }
-        }
-        dirs
-    });
-
     let mut count: usize = 0;
     for entry_res in WalkDir::new(src_dir) {
         let entry = entry_res.map_err(|e| {
@@ -544,15 +532,10 @@ fn add_dir_to_zip(
             continue;
         }
         let zip_path = format!("{zip_prefix}/{name}");
-        if entry.file_type().is_dir() {
-            if let Some(dirs) = &kept_dirs {
-                if !dirs.contains(&name) {
-                    continue;
-                }
-            }
-            zip.add_directory(zip_path, opts)?;
-            count += 1;
-        } else if entry.file_type().is_file() {
+        // Files only, like H5P's own export: H5P's validator checks every entry containing a `/`
+        // against the file extension whitelist, so a directory entry such as `H5P.Foo-1.0/styles/`
+        // makes Drupal, Moodle and WordPress reject the whole package.
+        if entry.file_type().is_file() {
             if let Some(files) = allowed_files {
                 if !files.contains(&name) {
                     continue;

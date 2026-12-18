@@ -279,6 +279,36 @@ impl H5pJson {
             .map(LibraryDependency::id)
     }
 
+    /// The `h5p.json` written into a saved `.h5p` package. Optional properties whose value is
+    /// `null`, `""`, `[]` or `{}` are left out, as H5P's own export does (`H5PExport::createExportFile`).
+    /// H5P's validator checks every optional property that is present: an empty `authors` or
+    /// `changes` list is read as one entry without `name`/`role` or `date`/`author`/`log`, and an
+    /// empty string fails the property's pattern. Drupal, Moodle and WordPress then reject the
+    /// package.
+    pub fn to_package_json(&self) -> serde_json::Result<Value> {
+        const REQUIRED: [&str; 5] = [
+            "title",
+            "language",
+            "mainLibrary",
+            "embedTypes",
+            "preloadedDependencies",
+        ];
+        let mut value = serde_json::to_value(self)?;
+        if let Value::Object(map) = &mut value {
+            map.retain(|key, v| {
+                REQUIRED.contains(&key.as_str())
+                    || !match v {
+                        Value::Null => true,
+                        Value::String(s) => s.is_empty(),
+                        Value::Array(a) => a.is_empty(),
+                        Value::Object(o) => o.is_empty(),
+                        Value::Bool(_) | Value::Number(_) => false,
+                    }
+            });
+        }
+        Ok(value)
+    }
+
     pub fn to_editor_metadata(&self) -> Value {
         let mut map = serde_json::Map::new();
         map.insert("title".into(), Value::String(self.title.clone()));
