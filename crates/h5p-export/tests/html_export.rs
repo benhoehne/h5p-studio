@@ -204,3 +204,63 @@ fn export_applies_the_library_hotfixes_the_player_gets() {
     );
     assert!(!html.contains(".h5p-dragquestion .h5p-draggable span:not(.h5p-hidden-read) {"));
 }
+
+#[test]
+fn export_copies_only_content_files_with_plain_relative_paths() {
+    let (_guard, ws) = synthetic_workspace();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let content_dir = ws
+        .get_session(&doc.session_id)
+        .unwrap()
+        .read()
+        .content_dir();
+    let secret: &[u8] = b"not for export";
+    // A path the old `..` check accepted: on Windows the absolute path of a file outside the
+    // content folder (Path::join resolves to it), elsewhere a file under a `C:` folder.
+    let outside = tempfile::tempdir().unwrap();
+    let sneaky = if cfg!(windows) {
+        let file = outside.path().join("secret.txt");
+        fs::write(&file, secret).unwrap();
+        file.to_string_lossy().replace('\\', "/")
+    } else {
+        fs::create_dir_all(content_dir.join("C:")).unwrap();
+        fs::write(content_dir.join("C:/secret.txt"), secret).unwrap();
+        "C:/secret.txt".to_string()
+    };
+    fs::create_dir_all(content_dir.join("images")).unwrap();
+    fs::write(content_dir.join("images/photo.png"), b"PNGDATA").unwrap();
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "Test.Main 1.1".into(),
+            params: json!({
+                "text": "Paths",
+                "image": { "path": "images/photo.png" },
+                "attachment": { "path": sneaky }
+            }),
+            metadata: json!({ "title": "Paths" }),
+        },
+    )
+    .unwrap();
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let summary = export_session_html(
+        &ws,
+        &doc.session_id,
+        out_dir.path(),
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(summary.media_files_count, 1, "only images/photo.png");
+    let mut stack = vec![out_dir.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                assert_ne!(fs::read(&p).unwrap(), secret, "{}", p.display());
+            }
+        }
+    }
+}

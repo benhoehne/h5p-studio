@@ -347,7 +347,7 @@ async fn serve_content_file(
         return StatusCode::NOT_FOUND.into_response();
     };
     let clean = file_path.trim_start_matches('/');
-    if clean.contains("..") {
+    if !crate::paths::is_plain_relative_path(clean) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let resolved = {
@@ -372,7 +372,7 @@ async fn serve_tmp_file(
         return StatusCode::NOT_FOUND.into_response();
     };
     let clean = file_path.trim_start_matches('/');
-    if clean.contains("..") {
+    if !crate::paths::is_plain_relative_path(clean) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let resolved = {

@@ -8,6 +8,7 @@ use h5p_core::defaults::default_client_l10n;
 use h5p_core::libraries::{InstalledLibrary, LibraryStore};
 use h5p_core::manifest::{CoreAssetManifest, H5pAssetPaths};
 use h5p_core::package::{find_libraries_in_params, find_missing_addons};
+use h5p_core::paths::is_plain_relative_path;
 use h5p_core::types::{H5pJson, LibraryId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -65,7 +66,7 @@ fn collect_and_prefix_content_files(
                 if is_local_content_path(p) {
                     let trimmed = p.trim_start_matches('/');
                     let clean = trimmed.strip_suffix("#tmp").unwrap_or(trimmed);
-                    if !clean.contains("..") && content_dir.join(clean).is_file() {
+                    if is_plain_relative_path(clean) && content_dir.join(clean).is_file() {
                         collected.insert(clean.to_string());
                         if let Some(pref) = prefix.filter(|s| !s.is_empty()) {
                             *p = format!("{pref}/{clean}");
