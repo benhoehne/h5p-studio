@@ -1,11 +1,13 @@
 use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, SavePayload, WorkspaceManager};
 use h5p_export::brand::{brand_css, brand_variables, contrast_ratio, parse_hex_color};
 use h5p_export::css::process_stylesheet;
-use h5p_export::{export_session_html, ExportOptions};
+use h5p_export::{export_session_html, export_session_html_zip, ExportOptions};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
+use zip::ZipArchive;
 
 fn synthetic_workspace() -> (tempfile::TempDir, WorkspaceManager) {
     let tmp = tempfile::tempdir().unwrap();
@@ -263,4 +265,73 @@ fn export_copies_only_content_files_with_plain_relative_paths() {
             }
         }
     }
+}
+
+#[test]
+fn export_session_html_zip_matches_folder_layout() {
+    let (_guard, ws) = synthetic_workspace();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+
+    let content_dir = ws
+        .get_session(&doc.session_id)
+        .unwrap()
+        .read()
+        .content_dir();
+    fs::create_dir_all(content_dir.join("images")).unwrap();
+    fs::write(content_dir.join("images/photo.png"), b"PNGDATA").unwrap();
+
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "Test.Main 1.1".into(),
+            params: json!({
+                "text": "Hello Standalone HTML ZIP",
+                "image": { "path": "images/photo.png" }
+            }),
+            metadata: json!({ "title": "Zip Test" }),
+        },
+    )
+    .unwrap();
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let zip_path = out_dir.path().join("nested/export.zip");
+    let summary =
+        export_session_html_zip(&ws, &doc.session_id, &zip_path, &ExportOptions::default())
+            .unwrap();
+    assert_eq!(summary.media_files_count, 1);
+    assert_eq!(summary.output_path, zip_path.to_string_lossy());
+
+    // No temp files left next to the archive
+    let leftovers: Vec<_> = fs::read_dir(zip_path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(leftovers, vec!["export.zip".to_string()]);
+
+    let mut archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let names: HashSet<String> = archive.file_names().map(str::to_string).collect();
+    assert_eq!(
+        names,
+        HashSet::from([
+            "index.html".to_string(),
+            "index/images/photo.png".to_string()
+        ])
+    );
+
+    let mut html = String::new();
+    archive
+        .by_name("index.html")
+        .unwrap()
+        .read_to_string(&mut html)
+        .unwrap();
+    assert!(html.contains("H5PIntegration ="));
+    assert!(html.contains("index/images/photo.png"));
+
+    let mut media = Vec::new();
+    archive
+        .by_name("index/images/photo.png")
+        .unwrap()
+        .read_to_end(&mut media)
+        .unwrap();
+    assert_eq!(media, b"PNGDATA");
 }

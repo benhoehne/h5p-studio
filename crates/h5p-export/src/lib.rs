@@ -1,3 +1,4 @@
+mod archive;
 pub mod brand;
 pub mod bundle;
 pub mod css;
@@ -5,6 +6,7 @@ pub mod scorm;
 
 pub use scorm::{export_scorm12, export_session_scorm12};
 
+use crate::archive::write_zip_atomic;
 use crate::bundle::{build_export_bundle, TemplateKind};
 use h5p_core::libraries::InstalledLibrary;
 use h5p_core::manifest::{CoreAssetManifest, H5pAssetPaths};
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -155,6 +158,77 @@ pub fn export_session_html(
         &content_dir,
         &library_view,
         output_dir,
+        options,
+    )
+}
+
+/// Exports a package to a stand-alone HTML ZIP archive with the same layout as the folder export
+/// (`index.html` + `index/<media...>` at the archive root), written atomically.
+#[allow(clippy::too_many_arguments)]
+pub fn export_html_zip(
+    assets: &H5pAssetPaths,
+    manifest: &CoreAssetManifest,
+    h5p_json: &H5pJson,
+    content_json: &Value,
+    content_dir: &Path,
+    library_view: &HashMap<LibraryId, InstalledLibrary>,
+    zip_path: &Path,
+    options: &ExportOptions,
+) -> Result<ExportSummary> {
+    let bundled = build_export_bundle(
+        assets,
+        manifest,
+        h5p_json,
+        content_json,
+        content_dir,
+        library_view,
+        options,
+        TemplateKind::HtmlExternal,
+    )?;
+
+    write_zip_atomic(zip_path, |zip, opts| {
+        zip.start_file("index.html", opts)?;
+        zip.write_all(bundled.html.as_bytes())?;
+        for rel in &bundled.content_files {
+            let data = fs::read(content_dir.join(rel))?;
+            zip.start_file(format!("index/{rel}"), opts)?;
+            zip.write_all(&data)?;
+        }
+        Ok(())
+    })?;
+
+    Ok(ExportSummary {
+        output_path: zip_path.to_string_lossy().to_string(),
+        media_files_count: bundled.content_files.len(),
+        html_bytes: bundled.html.len(),
+    })
+}
+
+/// Exports an active `WorkspaceManager` session to a stand-alone HTML ZIP archive.
+pub fn export_session_html_zip(
+    workspace: &WorkspaceManager,
+    session_id: &str,
+    zip_path: &Path,
+    options: &ExportOptions,
+) -> Result<ExportSummary> {
+    let session_arc = workspace.get_session(session_id)?;
+    let (h5p_json, content_json, content_dir, library_view) = {
+        let s = session_arc.read();
+        (
+            s.h5p_json.clone(),
+            s.content_json.clone(),
+            s.content_dir(),
+            std::sync::Arc::clone(&s.library_view),
+        )
+    };
+    export_html_zip(
+        &workspace.assets,
+        &workspace.manifest,
+        &h5p_json,
+        &content_json,
+        &content_dir,
+        &library_view,
+        zip_path,
         options,
     )
 }
