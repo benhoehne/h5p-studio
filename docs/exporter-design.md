@@ -69,7 +69,11 @@ Note on `imsmanifest.xml` validity `[read from code]`: `simple-scorm-packager 0.
 - Appended to the script bundle `[read from code]`:
   1. `H5P.getPath` override so `data:` URIs and relative paths work without a server host prefix.
   2. If any non-editor runtime library files were not already inlined (excluding `language/`, `semantics.json`, `icon.svg`, `upgrades.js`, `presave.js`, and `library.json` except `H5P.Timeline-*`, keeping `.js`/`.css`/`.json`/audio/video/image files without `"font"` in the path): a `var furtherH5PInlineResources = { "<Lib-X.Y>/<file>": "data:<mime>;base64,..." };` map plus `loadFileOverrides.js` overriding `H5P.ContentType.prototype.getLibraryFilePath`, `HTMLScriptElement.prototype.setAttribute`, `HTMLLinkElement.prototype.setAttribute`, and `fetch` `[read from code]`.
-- In Rust (`crates/h5p-export`), we do **not** need `uglify-js` — concatenating the already-minified Core 1.28 & library scripts directly (with `;\n` separators and `</script>` escaping) avoids an external JS minifier dependency and eliminates JS parse-error risks `[assumed]`.
+- **Our page builder** (`crates/h5p-export`: `bundle.rs`, `inline.rs`, `later_files.rs`, `assets/export_page.js`) works from a functional description of what H5P core, the libraries and an LMS need (December 2026), not from the steps above:
+  - Every script and stylesheet has its own element, with a comment that names file, source, author and license. An unfinished statement or comment in one file can't affect the next.
+  - `later_files.rs` picks the library files a script may ask for while the content runs. It leaves out what only the editor, a build or a reader of the documentation uses, and fonts and pictures that a stylesheet already brings along. Unknown files count as needed.
+  - `export_page.js` holds what depends on the address the page is open at: `H5P.getPath`, the embed code and `?embed=true`.
+- In Rust (`crates/h5p-export`), we do **not** need `uglify-js` — embedding the already-minified Core 1.28 & library scripts as they are (with `</script` escaped) avoids an external JS minifier dependency and eliminates JS parse-error risks `[assumed]`.
 
 ### 2.2 Styles and Core 1.28 CSS Nesting Preservation
 - Core 1.28 styles are loaded in `H5PCore::$styles` order `[read from code]`:
@@ -88,8 +92,8 @@ Note on `imsmanifest.xml` validity `[read from code]`: `simple-scorm-packager 0.
 | Asset | Origin | License | Reuse Assessment |
 |---|---|---|---|
 | `SCORM_API_wrapper.js` (`v1.1.20180906`) | Philip Hutchison (`pipwerks/scorm-api-wrapper`), vendored in `h5p-export-cli/vendor/scorm-client/` `[read from code]` | **MIT-style license** (`http://pipwerks.mit-license.org/`) `[read from code]` | **Directly reusable** as a vendored static file inside `crates/h5p-export/assets/` with its original copyright header preserved `[assumed]`. |
-| `h5p-adaptor.js` | Vendored in `h5p-export-cli/vendor/scorm-client/` (package license `MIT`; README notes it came from the Lumi fork and was extended with session time, mastery score, non-downgrade, `pagehide`, and `subContentId` filtering) `[read from code]` | `h5p-export-cli` is `MIT`, while upstream Lumi Desktop is `GPL-3.0`/`AGPL-3.0` `[read from code]` | **Write our own minimal SCORM 1.2-only `h5p-adaptor.js`** (~110 lines) directly in `crates/h5p-export/assets/` implementing the exact SCORM 1.2 rules (session time `HHHH:MM:SS.SS`, mastery score via `cmi.student_data.mastery_score`, no score/status downgrade, `pagehide` commit+quit, ignoring `h5p-subContentId` sub-events). This leaves out the unused SCORM 2004 branches (`Q3`) `[assumed]`. |
-| SCORM 1.2 XSD files (`adlcp_rootv1p2.xsd`, `ims_xml.xsd`, `imscp_rootv1p1p2.xsd`, `imsmd_rootv1p2p1.xsd`) | Standard IMS Global / ADL SCORM 1.2 XML Schemas shipped by `simple-scorm-packager` (`MIT`) `[read from code]` | Standard public IMS/ADL specifications `[assumed]` | **Reusable** (~43 KB total) so LMS validators and `xmllint` tests can validate `imsmanifest.xml` offline `[assumed]`. |
+| `h5p-adaptor.js` | Vendored in `h5p-export-cli/vendor/scorm-client/` (package license `MIT`; README notes it came from the Lumi fork and was extended with session time, mastery score, non-downgrade, `pagehide`, and `subContentId` filtering) `[read from code]` | `h5p-export-cli` is `MIT`, while upstream Lumi Desktop is `GPL-3.0`/`AGPL-3.0` `[read from code]` | Not used. `crates/h5p-export/assets/scorm12/h5p-adaptor.js` was written in December 2026 from a description of the behavior an LMS sees (SCORM 1.2 only: score, status, mastery score, session time, end of the session). It replaces an earlier script (up to v0.3.7) that followed the vendored one. |
+| SCORM 1.2 XSD files (`adlcp_rootv1p2.xsd`, `ims_xml.xsd`, `imscp_rootv1p1p2.xsd`, `imsmd_rootv1p2p1.xsd`) | Standard IMS Global / ADL SCORM 1.2 XML Schemas shipped by `simple-scorm-packager` (`MIT`) `[read from code]` | Not stated in the files; `imscp_rootv1p1p2.xsd` has a copyright note of IMS Global `[read from code]` | **Reusable** (~43 KB total) so LMS validators and `xmllint` tests can validate `imsmanifest.xml` offline `[assumed]`. |
 | `loadFileOverrides.js` | `@lumieducation/h5p-html-exporter` (`GPL-3.0-or-later`) `[read from code]` | GPL-3.0-or-later (`package.json` and `LICENSE` of the package) `[read from code]` | Not used. `crates/h5p-export/assets/library_files.js` does this job. It was written in December 2026 from a functional description of what H5P core and the libraries need, and replaces an earlier script (up to v0.3.7) that was written after reading this file. |
 
 ---
@@ -145,7 +149,7 @@ We will **not** assert byte-for-byte equality with `h5p-export-cli` (differences
 - **Goal:** Create `crates/h5p-export` workspace crate that turns an `h5p-core` session (or `.h5p` file) into a working stand-alone HTML folder (`index.html` + `index/<media>`).
 - **Steps:**
   1. Add `crates/h5p-export` to root `Cargo.toml` depending on `h5p-core`, `base64`, `mime_guess`, `zip`, `serde`, `serde_json`.
-  2. Implement script bundler (Core 1.28 `player_core_scripts` + topologically ordered `preloadedJs`, `/*!@license ...*/` headers, `</script>` escaping, `H5P.getPath` override, map of the remaining library files + `library_files.js`).
+  2. Implement script bundler (Core 1.28 `player_core_scripts` + topologically ordered `preloadedJs`, a notice before each file, `</script` escaping, map of the remaining library files + `library_files.js`, `export_page.js`).
   3. Implement nesting-safe CSS bundler (Core 1.28 `core_styles` + `preloadedCss`, recursive `@import`, `url(...)` → base64 `data:` URI rewriting with redundant legacy font removal, zero stripping of CSS nesting).
   4. Implement `brand.rs` (porting WCAG contrast & `--h5p-theme-*` variable generation from `src/brand.ts`) and `ExportOptions`.
   5. Implement `export_html_external(...)` writing `index.html` + `index/<media>` cleanly.
@@ -156,7 +160,7 @@ We will **not** assert byte-for-byte equality with `h5p-export-cli` (differences
 - **Steps:**
   1. Vendor `SCORM_API_wrapper.js` (MIT) and the 4 SCORM 1.2 `.xsd` files into `crates/h5p-export/assets/scorm12/`.
   2. Write our own `h5p-adaptor.js` (SCORM 1.2 only: `LMSInitialize`, `cmi.core.score.*`, `cmi.student_data.mastery_score`, no score/status downgrade, `subContentId` filter, `cmi.core.session_time`, `pagehide` commit+finish).
-  3. Implement `manifest.rs` generating schema-valid `imsmanifest.xml` (proper element order, `xs:ID` sanitization, XML escaping, `adlcp:masteryscore`, all files listed) and `metadata.xml`.
+  3. Implement the manifest writer (`scorm.rs`; its structure follows `simple-scorm-packager`, see `THIRD_PARTY_NOTICES.md`) generating schema-valid `imsmanifest.xml` (proper element order, `xs:ID` sanitization, XML escaping, `adlcp:masteryscore`, all files listed) and `metadata.xml`.
   4. Implement `export_scorm12(...)` writing the SCORM 1.2 ZIP atomically (`tmp -> fsync -> rename`).
 - **Done when:** Offline tests verify manifest structure, `xs:ID` escaping, `mastery_score == 0`, file-list completeness, and (when `xmllint` is present) XSD validation against the bundled schemas; JS adaptor unit test passes against a mock SCORM 1.2 `window.API`.
 

@@ -137,6 +137,10 @@ fn export_session_scorm12_produces_valid_zip_and_passes_xmllint_xsd() {
         assert!(names.contains(required), "SCORM ZIP missing `{required}`");
     }
 
+    let wrapper = fs::read_to_string(extract_dir.join("SCORM_API_wrapper.js")).unwrap();
+    assert!(wrapper.contains("Copyright (c) Philip Hutchison"));
+    assert!(wrapper.contains("MIT-style license: http://pipwerks.mit-license.org/"));
+
     let index_html = fs::read_to_string(extract_dir.join("index.html")).unwrap();
     assert!(index_html.contains("SCORM_API_wrapper.js"));
     assert!(index_html.contains("h5p-adaptor.js"));
