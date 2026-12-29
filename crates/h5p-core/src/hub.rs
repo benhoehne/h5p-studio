@@ -62,6 +62,15 @@ pub struct HubConfig {
     pub site_uuid: String,
 }
 
+/// Reads `null` like a missing field (`hub-api.h5p.org` sends `null` for texts a type lacks).
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 fn deserialize_u32_flex<'de, D>(deserializer: D) -> std::result::Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -115,11 +124,11 @@ pub struct HubContentType {
     pub version: HubVersion,
     #[serde(default)]
     pub core_api_version_needed: HubApiVersion,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub summary: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     #[serde(default)]
     pub icon: Option<String>,
@@ -131,19 +140,19 @@ pub struct HubContentType {
     pub is_recommended: bool,
     #[serde(default)]
     pub popularity: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub screenshots: Vec<Value>,
     #[serde(default)]
     pub license: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub owner: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub example: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tutorial: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub keywords: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub categories: Vec<String>,
 }
 
@@ -329,4 +338,30 @@ pub async fn download_hub_package(
     }
     file.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod registry_format_tests {
+    use super::*;
+
+    /// `hub-api.h5p.org` sends versions as strings and `null` for texts a type does not have
+    /// (`tutorial`); one such entry must not make the whole catalog unreadable.
+    #[test]
+    fn registry_accepts_string_versions_and_null_fields() {
+        let parsed: HubRegistryResponse = serde_json::from_str(
+            r#"{"contentTypes":[{
+                "id": "H5P.Questionnaire",
+                "version": {"major": "1", "minor": "3", "patch": "12"},
+                "coreApiVersionNeeded": {"major": 1, "minor": 19},
+                "title": "Questionnaire", "summary": null, "description": null, "icon": null,
+                "tutorial": null, "example": null, "owner": null,
+                "keywords": null, "categories": null, "screenshots": null, "license": null
+            }]}"#,
+        )
+        .unwrap();
+        let ct = &parsed.content_types[0];
+        assert_eq!((ct.version.minor, ct.version.patch), (3, 12));
+        assert_eq!(ct.tutorial, "");
+        assert!(ct.keywords.is_empty());
+    }
 }
