@@ -1,6 +1,6 @@
 name: Release
 
-# Builds Windows and Linux and puts them into a draft release. macOS is built, signed and notarised on the owner's Mac:
+# Builds Windows and Linux and puts them into a draft release. macOS is built, signed and notarised on the maintainer's Mac:
 # scripts/package-macos.sh, then scripts/finish-release.sh, which also writes latest.json and publishes the draft.
 
 on:

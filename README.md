@@ -142,8 +142,8 @@ cargo run --release -p h5p-export -- \
 
 - **CI (`.github/workflows/ci.yml`):** Runs UI build, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` on macOS, Linux, and Windows.
 - **Release:** in three steps, so that the macOS app can be signed and notarized on the maintainer's Mac:
-  1. Pushing a version tag (e.g. `git tag -a v0.3.8 -m "H5P Studio v0.3.8" && git push origin v0.3.8`) starts `.github/workflows/release.yml`. It fetches official H5P Core 1.28 & Editor 1.28, builds Windows (`.exe` + `.msi`) and Linux (`.deb` + `.AppImage`), and puts them into a **draft** release.
-  2. `scripts/package-macos.sh --tag v0.3.8` builds, signs, notarizes and staples the universal macOS app, its `.dmg` and the updater archive.
+  1. Tag locally (`git tag -a v0.3.8 -m "H5P Studio v0.3.8"`) and run `scripts/package-macos.sh --tag v0.3.8`. It builds, signs, notarizes and staples the universal macOS app, its `.dmg` and the updater archive. Problems with signing show up here, before anything is pushed.
+  2. `git push origin v0.3.8` starts `.github/workflows/release.yml`. It fetches official H5P Core 1.28 & Editor 1.28, builds Windows (`.exe` + `.msi`) and Linux (`.deb` + `.AppImage`), and puts them into a **draft** release.
   3. `scripts/finish-release.sh v0.3.8` checks all files and writes `latest.json` and `SHA256SUMS.txt`; with `--publish` it uploads them and makes the release public. Installed apps see the update only then.
 
 ## License
