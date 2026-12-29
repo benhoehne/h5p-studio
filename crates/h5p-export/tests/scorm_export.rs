@@ -249,3 +249,60 @@ if (committed < 3) throw new Error('expected commits');
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A session whose main library is an H5P.Video 1.6 with the given scripts/youtube.js.
+fn workspace_with_video(youtube_js: &str) -> (Vec<tempfile::TempDir>, WorkspaceManager, String) {
+    let user = tempfile::tempdir().unwrap();
+    let lib = user.path().join("H5P.Video-1.6");
+    fs::create_dir_all(lib.join("scripts")).unwrap();
+    fs::write(
+        lib.join("library.json"),
+        r#"{"title":"Video","machineName":"H5P.Video","majorVersion":1,"minorVersion":6,
+            "patchVersion":66,"runnable":1,"embedTypes":["iframe"],
+            "preloadedJs":[{"path":"scripts/youtube.js"}]}"#,
+    )
+    .unwrap();
+    fs::write(lib.join("semantics.json"), "[]").unwrap();
+    fs::write(lib.join("scripts/youtube.js"), youtube_js).unwrap();
+    let (core, ws) = synthetic_workspace();
+    let mut paths = ws.assets.clone();
+    paths.user_libraries_dir = Some(user.path().to_path_buf());
+    let ws = WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap();
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    ws.apply_editor_state(
+        &doc.session_id,
+        SavePayload {
+            main_library: "H5P.Video 1.6".into(),
+            params: json!({}),
+            metadata: json!({ "title": "Video" }),
+        },
+    )
+    .unwrap();
+    (vec![user, core], ws, doc.session_id)
+}
+
+#[test]
+fn scorm_export_positions_the_youtube_iframe_through_the_public_api() {
+    // As shipped up to 1.6.76, and as fixed upstream since 1.6.79.
+    for source in [
+        "player.g.style = \"top:0\";",
+        "player.getIframe().style = \"top:0\";",
+    ] {
+        let (_guard, ws, session_id) = workspace_with_video(source);
+        let out = tempfile::tempdir().unwrap();
+        let zip_path = out.path().join("video.zip");
+        export_session_scorm12(&ws, &session_id, &zip_path, &ExportOptions::default()).unwrap();
+        let mut html = String::new();
+        ZipArchive::new(File::open(&zip_path).unwrap())
+            .unwrap()
+            .by_name("index.html")
+            .unwrap()
+            .read_to_string(&mut html)
+            .unwrap();
+        assert!(
+            html.contains("player.getIframe().style = \"top:0\";"),
+            "{source}"
+        );
+        assert!(!html.contains("player.g.style"), "{source}");
+    }
+}

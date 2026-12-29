@@ -149,6 +149,20 @@ pub const HOTFIXES: &[Hotfix] = &[
                  affected. https://github.com/h5p/h5p-drag-n-bar",
     },
     Hotfix {
+        target: HotfixTarget::Library {
+            machine_name: "H5P.Video",
+            file: "scripts/youtube.js",
+        },
+        find: "player.g.style = ",
+        replace: "player.getIframe().style = ",
+        reason: "H5P.Video up to 1.6.76 positions the YouTube iframe through `player.g`, a minified \
+                 internal name that YouTube has since changed. The TypeError leaves the iframe below \
+                 the visible video area: sound, but no picture. Same change as upstream in 1.6.79, \
+                 which the official Hub at api.h5p.org does not deliver (it has 1.6.66). \
+                 https://github.com/h5p/h5p-video/issues/175 \
+                 (upstream fix: https://github.com/h5p/h5p-video/pull/171)",
+    },
+    Hotfix {
         target: HotfixTarget::Core {
             file: "js/h5p-content-upgrade-process.js",
         },
@@ -451,6 +465,33 @@ mod tests {
         assert!(patched.ends_with(".h5p-dragnbar-element.h5p-nil-interaction.focused,\n"));
         assert_eq!(
             apply_library("H5P.DragNBar", "styles/drag-n-bar.css", &patched),
+            None
+        );
+    }
+
+    /// The lines around the player set-up in scripts/youtube.js of H5P.Video 1.6.66 as shipped.
+    const VIDEO_YOUTUBE_1_6_66: &str = r#"
+          }
+        }
+      });
+      player.g.style = "position:absolute;top:0;left:0;width:100%;height:100%;";
+    };
+"#;
+
+    #[test]
+    fn positions_the_youtube_iframe_through_the_public_api() {
+        let patched = apply_library("H5P.Video", "scripts/youtube.js", VIDEO_YOUTUBE_1_6_66)
+            .expect("hotfix applies");
+        // Exactly what H5P.Video 1.6.79 ships.
+        let fixed = VIDEO_YOUTUBE_1_6_66.replace("player.g.style", "player.getIframe().style");
+        assert_eq!(patched, fixed);
+        assert_eq!(
+            apply_library("H5P.Video", "scripts/youtube.js", &fixed),
+            None,
+            "fixed releases are served as is"
+        );
+        assert_eq!(
+            apply_library("H5P.Video", "scripts/vimeo.js", VIDEO_YOUTUBE_1_6_66),
             None
         );
     }
