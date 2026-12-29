@@ -117,6 +117,39 @@ Formulas on the editor canvas then pass clicks to their element, so double-click
 
 **Verification.** MathDisplay 1.0.40 (MathJax 4.0.0), WebKit: double-clicking the formula in the first Drag and Drop element opened the text field after the hotfix and not before. The same edit-and-save check passed in the Course Presentation editor (WebKit) and the Interactive Video editor (Chromium), with MathDisplay 1.0.5 and 1.0.40.
 
+### 5. H5P.Video: YouTube videos play sound but show no picture (issue #8)
+
+| | |
+|---|---|
+| Target | library `H5P.Video`, file `scripts/youtube.js` |
+| Affected releases | 1.6.60 – 1.6.76 checked. The official Hub (`https://api.h5p.org/v1`) delivered 1.6.66 with Interactive Video 1.27.9 on 2026-12-29 |
+| Upstream | [h5p-video#175](https://github.com/h5p/h5p-video/issues/175), fixed in 1.6.79 by [PR #171](https://github.com/h5p/h5p-video/pull/171). According to the issue, the Hub at `api.h5p.org` no longer gets updates |
+
+**Symptoms.** In Interactive Video (and other content with H5P.Video), a YouTube video plays with sound, the timeline runs, but the video area stays black. Uploaded MP4 files are not affected.
+
+**Cause.** After creating the player, `create` positions YouTube's iframe over its 16:9 placeholder:
+
+```js
+player.g.style = "position:absolute;top:0;left:0;width:100%;height:100%;";
+```
+
+`g` is a minified, internal name in YouTube's player API. YouTube changed it, so the line throws a `TypeError`. The iframe stays in the normal flow, directly below the placeholder, where the wrapper's `overflow: hidden` cuts it off.
+
+**Hotfix.** `player.getIframe().style = …`, the documented getter, exactly as upstream does since 1.6.79. YouTube's constructor creates the iframe synchronously, so it exists at this point.
+
+**Existing exports.** HTML and SCORM files exported earlier still contain the broken line. Export the content again to fix them. Saved `.h5p` files keep the original library, as with every hotfix: they work in H5P Studio, and on other platforms they depend on the H5P.Video version installed there.
+
+**Verification.** Interactive Video 1.27.9 from the official Hub (H5P.Video 1.6.66) with a YouTube video, served by H5P Studio's server and played in Playwright WebKit on macOS. With the hotfix, the picture also shows in the system WKWebView (the engine Tauri uses on macOS); in step 2 of the editor, the YouTube frame sits in the video area there (not played):
+
+| | Without the hotfix | With the hotfix |
+|---|---|---|
+| Video area (top, height) | 28, 475 px | 28, 475 px |
+| YouTube iframe (top, position) | 503 px, `static` | 28 px, `absolute` |
+| Picture | black, sound plays | visible |
+| JavaScript errors | `TypeError` at `player.g.style` | none |
+
+Tests: unit test in `compat.rs`; `youtube_player_is_served_with_the_public_iframe_getter`, `fixed_youtube_player_is_served_unchanged` and `saved_package_keeps_the_original_youtube_player` in `crates/h5p-core/tests/library_hotfixes.rs`; one test each for the HTML and the SCORM export in `crates/h5p-export/tests`.
+
 ## Verification for issue #2
 
 Reproduced and verified in Docker with Ubuntu 24.04 and WebKitGTK 2.52.6 (the reporter's version, the engine Tauri uses on Linux):

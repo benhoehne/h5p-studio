@@ -2,8 +2,9 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
-use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
+use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, SavePayload, WorkspaceManager};
 use serde_json::json;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -316,4 +317,86 @@ async fn drag_and_drop_stylesheets_are_served_without_mathjax_span_rules() {
         rule,
         "the file on disk is not modified"
     );
+}
+
+/// The end of `create` in scripts/youtube.js of H5P.Video, up to 1.6.76 and from 1.6.79 on.
+const YOUTUBE_JS_BROKEN: &str = "      player = new YT.Player(id, {});\n      player.g.style = \"position:absolute;top:0;left:0;width:100%;height:100%;\";\n    };\n";
+const YOUTUBE_JS_FIXED: &str = "      player = new YT.Player(id, {});\n      player.getIframe().style = \"position:absolute;top:0;left:0;width:100%;height:100%;\";\n    };\n";
+
+fn workspace_with_video(user_dir: &Path, patch: u32, youtube_js: &str) -> Arc<WorkspaceManager> {
+    std::fs::create_dir_all(user_dir.join("H5P.Video-1.6/scripts")).unwrap();
+    write_library(
+        user_dir,
+        "H5P.Video-1.6",
+        json!({
+            "title": "Video", "machineName": "H5P.Video",
+            "majorVersion": 1, "minorVersion": 6, "patchVersion": patch, "runnable": 1,
+            "embedTypes": ["iframe"],
+            "preloadedJs": [{ "path": "scripts/youtube.js" }]
+        }),
+        &[("scripts/youtube.js", youtube_js), ("semantics.json", "[]")],
+    );
+    let core_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/core");
+    workspace(user_dir, core_dir)
+}
+
+async fn served_youtube_js(patch: u32, youtube_js: &str) -> [String; 2] {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace_with_video(tmp.path(), patch, youtube_js);
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let app = h5p_core::server::build_router(ws, TEST_SECRET, TEST_HOST);
+    let file = "H5P.Video-1.6/scripts/youtube.js";
+    let session_uri = format!(
+        "/{TEST_SECRET}/h5p/libraries/{}/{file}?version=1.6.{patch}",
+        doc.session_id
+    );
+    let global_uri = format!("/{TEST_SECRET}/h5p/libraries/{file}");
+    let (status, _, session_body) = get(&app, &session_uri).await;
+    assert_eq!(status, StatusCode::OK, "{session_uri}");
+    let (status, _, global_body) = get(&app, &global_uri).await;
+    assert_eq!(status, StatusCode::OK, "{global_uri}");
+    [session_body, global_body]
+}
+
+#[tokio::test]
+async fn youtube_player_is_served_with_the_public_iframe_getter() {
+    assert_eq!(
+        served_youtube_js(66, YOUTUBE_JS_BROKEN).await,
+        [YOUTUBE_JS_FIXED, YOUTUBE_JS_FIXED]
+    );
+}
+
+#[tokio::test]
+async fn fixed_youtube_player_is_served_unchanged() {
+    assert_eq!(
+        served_youtube_js(79, YOUTUBE_JS_FIXED).await,
+        [YOUTUBE_JS_FIXED, YOUTUBE_JS_FIXED]
+    );
+}
+
+#[tokio::test]
+async fn saved_package_keeps_the_original_youtube_player() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace_with_video(tmp.path(), 66, YOUTUBE_JS_BROKEN);
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let dst = out.path().join("video.h5p");
+    ws.save_session(
+        &doc.session_id,
+        SavePayload {
+            main_library: "H5P.Video 1.6".into(),
+            params: json!({}),
+            metadata: json!({ "title": "Video" }),
+        },
+        Some(dst.clone()),
+    )
+    .await
+    .unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&dst).unwrap()).unwrap();
+    let mut saved = String::new();
+    zip.by_name("H5P.Video-1.6/scripts/youtube.js")
+        .unwrap()
+        .read_to_string(&mut saved)
+        .unwrap();
+    assert_eq!(saved, YOUTUBE_JS_BROKEN);
 }
