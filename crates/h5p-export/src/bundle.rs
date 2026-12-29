@@ -5,6 +5,7 @@ use crate::brand::brand_css;
 use crate::css::process_stylesheet;
 use crate::inline::{guard_script, guard_style, notice, script_json};
 use crate::later_files::later_files;
+use crate::licenses::LicenseTexts;
 use crate::scorm::escape_xml;
 use crate::{ExportError, ExportOptions, Result};
 use h5p_core::compat;
@@ -140,9 +141,12 @@ pub fn build_export_bundle(
     let mut head = Head::default();
     head.script(&format!("H5PIntegration = {};", script_json(&integration)?));
     head.add_core(assets, manifest)?;
+    let mut licenses = LicenseTexts::default();
+    licenses.add_folder("H5P core", &assets.core_dir);
     let mut files = BTreeMap::new();
     for library in &libraries {
         head.add_library(library, &mut files)?;
+        licenses.add_folder(&library.id.ubername(), &library.dir);
     }
 
     head.style(&layout_css(options, show_embed));
@@ -179,11 +183,12 @@ pub fn build_export_bundle(
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>{title}</title>\n{styles}{scripts}</head>\n<body>\n\
          <div id=\"h5p-studio-page\"><div class=\"h5p-content\" data-content-id=\"{content_id}\"></div></div>\n\
-         </body>\n</html>\n",
+         </body>\n</html>\n{licenses}",
         lang = escape_xml(language),
         title = escape_xml(title),
         styles = head.styles,
         scripts = head.scripts,
+        licenses = licenses.into_comment(),
     );
 
     Ok(BundledExport {

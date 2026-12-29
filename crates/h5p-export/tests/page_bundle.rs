@@ -778,6 +778,48 @@ fn notices_name_file_version_author_and_licence() {
 }
 
 #[test]
+fn license_texts_travel_with_the_page() {
+    let package = Package::new();
+    write(package.path("core/LICENSE.txt"), "GPL TEXT --> of core");
+    write(package.path("core/fonts/some/OFL.txt"), "FONT TEXT");
+    package.file("Test.Main", "LICENSE.md", "MAIN TEXT");
+    package.file("Test.Main", "dist/app.js.LICENSE.txt", "BUILD TEXT");
+    package.library("Test.Unused", json!({}));
+    package.file("Test.Unused", "LICENSE", "UNUSED TEXT");
+    for template in [TemplateKind::HtmlExternal, TemplateKind::Scorm12] {
+        let html = package.build_with(&ExportOptions::default(), template).html;
+        let after = &html[html.find("</html>").unwrap()..];
+        assert_order(
+            after,
+            &[
+                "<!--",
+                "H5P core: LICENSE.txt",
+                "GPL TEXT -- > of core",
+                "H5P core: fonts/some/OFL.txt",
+                "FONT TEXT",
+                "Test.Main 1.2: LICENSE.md",
+                "MAIN TEXT",
+                "Test.Main 1.2: dist/app.js.LICENSE.txt",
+                "BUILD TEXT",
+                "-->",
+            ],
+        );
+        assert!(!html.contains("UNUSED TEXT"));
+    }
+}
+
+#[test]
+fn comments_at_the_start_of_embedded_files_stay() {
+    let package = Package::new();
+    let notice = "/*! Some Lib v1 | (c) Somebody | MIT */";
+    write(package.path("core/js/one.js"), notice);
+    write(package.path("core/styles/one.css"), notice);
+    package.file("Test.Main", "main.js", notice);
+    package.file("Test.Main", "main.css", notice);
+    assert_eq!(package.build().html.matches(notice).count(), 4);
+}
+
+#[test]
 fn errors_name_what_is_missing() {
     let mut package = Package::new();
     package.h5p["mainLibrary"] = json!("");

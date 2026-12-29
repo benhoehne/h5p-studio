@@ -94,6 +94,13 @@ jobs:
           cd crates/app-tauri
           tauri build --bundles "${{ matrix.bundles }}"
 
+      - name: Check that the packages contain the third-party notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          find target/release/bundle -maxdepth 2 -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*-setup.exe" \) \
+            ! -name "linuxdeploy*" -exec scripts/check-notices.sh {} +
+
       - name: Collect release & updater artifacts
         shell: bash
         run: |

@@ -1,6 +1,24 @@
-# Third-party notices for the SCORM export
+# Third-party notices
 
-These parts are in the exporter (`crates/h5p-export`) or in the SCORM packages it writes. H5P core and the H5P libraries carry their own notices.
+Software by others in H5P Studio and in the packages it exports. Paths starting with `assets/` are folders of the installed app.
+This file does not list the Rust crates and npm packages the app is built with.
+
+## H5P core and H5P editor
+
+H5P core 1.28 (<https://github.com/h5p/h5p-php-library>) by Joubel and contributors, GNU General Public License version 3. License text:
+`assets/h5p/core/LICENSE.txt`. The fonts in core have their own license files in `assets/h5p/core/fonts/`.
+
+H5P editor, release moodle-1.28.2 (<https://github.com/h5p/h5p-editor-php-library>), by Joubel and contributors. Its `composer.json` states GPL-3.0, its README the
+MIT License. It contains a build of CKEditor 5 by CKSource (<https://ckeditor.com/legal/ckeditor-licensing-options>).
+
+Some core and library files are changed in small places when they are loaded, see `docs/compat-hotfixes.md` in the source code of H5P Studio.
+
+Exported pages contain H5P core and the H5P libraries of the content. Each embedded file has a notice with its source, author and license, and the license
+texts are in a comment at the end of the page.
+
+## MathJax
+
+MathJax 2.7.9 (<https://www.mathjax.org>), a selection of its files, Apache License 2.0. License text: `assets/h5p/mathjax/LICENSE`.
 
 ## SCORM API wrapper
 

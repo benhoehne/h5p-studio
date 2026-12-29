@@ -112,6 +112,7 @@ codesign --timestamp --sign "$IDENTITY" "$DMG"
 mkdir "$WORK/unpacked"
 tar -xzf "$ARCHIVE" -C "$WORK/unpacked"
 codesign --verify --deep --strict "$WORK/unpacked/H5P Studio.app"
+scripts/check-notices.sh "$WORK/unpacked/H5P Studio.app"
 if [ "$NOTARIZE" = 1 ]; then
   notarize "$DMG"
   xcrun stapler staple "$DMG"
