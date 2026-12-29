@@ -55,6 +55,11 @@ THE SOFTWARE.
 
 ## SCORM 1.2 schema files
 
-`adlcp_rootv1p2.xsd` (Advanced Distributed Learning) and `ims_xml.xsd`, `imscp_rootv1p1p2.xsd`, `imsmd_rootv1p2p1.xsd` (IMS Global Learning Consortium,
-now 1EdTech) in `crates/h5p-export/assets/scorm12/`. They are taken
-unchanged from simple-scorm-packager 0.2.7, with the notes they contain.
+Four files in `crates/h5p-export/assets/scorm12/`, also in every SCORM package the app exports. They are taken unchanged from
+simple-scorm-packager 0.2.7 (MIT License, see above), with the notes they contain.
+
+- `imscp_rootv1p1p2.xsd`, `imsmd_rootv1p2p1.xsd`, `ims_xml.xsd`: from the IMS Global Learning Consortium, now 1EdTech Consortium. 1EdTech's
+  specification license: <https://www.1edtech.org/standards/specification-license>. 1EdTech's page on the use of its documents says that anyone can
+  distribute them as is: <https://www.1edtech.org/policy/how-to-use-1edtech-documents>.
+- `adlcp_rootv1p2.xsd`: from the Advanced Distributed Learning (ADL) Initiative. The file states no license. According to
+  <https://github.com/adlnet>, the initiative has been shut down.
