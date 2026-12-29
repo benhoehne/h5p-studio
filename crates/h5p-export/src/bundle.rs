@@ -7,7 +7,7 @@ use h5p_core::compat;
 use h5p_core::defaults::default_client_l10n;
 use h5p_core::libraries::{InstalledLibrary, LibraryStore};
 use h5p_core::manifest::{CoreAssetManifest, H5pAssetPaths};
-use h5p_core::package::{find_libraries_in_params, find_missing_addons};
+use h5p_core::package::player_root_libraries;
 use h5p_core::paths::is_plain_relative_path;
 use h5p_core::types::{H5pJson, LibraryId};
 use serde_json::{json, Value};
@@ -157,16 +157,7 @@ pub fn build_export_bundle(
         .main_library_id()
         .ok_or_else(|| ExportError::InvalidContent("Package has no mainLibrary".into()))?;
 
-    let mut roots: HashSet<LibraryId> = h5p_json
-        .preloaded_dependencies
-        .iter()
-        .map(|d| d.id())
-        .collect();
-    find_libraries_in_params(content_json, &mut roots);
-    let addons = find_missing_addons(content_json, library_view, &roots);
-    roots.extend(addons);
-    let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
-    root_vec.push(main_id.clone());
+    let root_vec = player_root_libraries(h5p_json, &main_id, content_json, library_view);
 
     let (ordered_deps, missing) =
         LibraryStore::collect_dependencies(library_view, &root_vec, false, false);

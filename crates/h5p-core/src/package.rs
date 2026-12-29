@@ -697,6 +697,41 @@ pub fn find_editor_addons(
     out
 }
 
+/// Libraries a player has to load for a content, in load order: the dependencies listed in
+/// h5p.json in their order, then libraries only the content mentions (sorted), missing addons and
+/// the main library. The order decides which of two equally specific CSS rules wins, so it must
+/// not depend on hashing.
+pub fn player_root_libraries(
+    h5p_json: &H5pJson,
+    main_lib: &LibraryId,
+    params: &Value,
+    view: &HashMap<LibraryId, InstalledLibrary>,
+) -> Vec<LibraryId> {
+    let mut roots: Vec<LibraryId> = h5p_json
+        .preloaded_dependencies
+        .iter()
+        .map(|d| d.id())
+        .collect();
+    let listed: HashSet<LibraryId> = roots.iter().cloned().collect();
+    roots.extend(
+        sorted_libraries_in_params(params)
+            .into_iter()
+            .filter(|id| !listed.contains(id)),
+    );
+    let addons = find_missing_addons(params, view, &roots);
+    roots.extend(addons);
+    roots.push(main_lib.clone());
+    roots
+}
+
+fn sorted_libraries_in_params(params: &Value) -> Vec<LibraryId> {
+    let mut found = HashSet::new();
+    find_libraries_in_params(params, &mut found);
+    let mut sorted: Vec<LibraryId> = found.into_iter().collect();
+    sorted.sort();
+    sorted
+}
+
 pub fn resolve_package_libraries(
     main_lib: &LibraryId,
     params: &Value,
@@ -706,9 +741,7 @@ pub fn resolve_package_libraries(
     Vec<InstalledLibrary>,
     Vec<LibraryId>,
 ) {
-    let mut param_libs = HashSet::new();
-    find_libraries_in_params(params, &mut param_libs);
-    let mut roots: Vec<LibraryId> = param_libs.into_iter().collect();
+    let mut roots = sorted_libraries_in_params(params);
     roots.push(main_lib.clone());
     let addons = find_missing_addons(params, view, &roots);
     roots.extend(addons);

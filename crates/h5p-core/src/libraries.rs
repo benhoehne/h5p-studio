@@ -142,6 +142,7 @@ impl LibraryStore {
                 .title
                 .to_lowercase()
                 .cmp(&b.meta.title.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
         });
         list
     }
