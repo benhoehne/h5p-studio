@@ -114,28 +114,31 @@ cargo run -p h5p-studio-app
 ### Export CLI (`h5p-export`)
 
 ```bash
-# Export an .h5p package to SCORM 1.2 (.zip)
+# Run from the repository root: the H5P assets are found in ./assets/h5p (or set H5P_STUDIO_ASSETS_DIR).
+# --input takes one .h5p file or a folder of them; each package gets its own folder below --output.
+
+# SCORM 1.2 -> ./out/module/SCORM/module.zip
 cargo run --release -p h5p-export -- \
-  --assets ./assets/h5p \
+  --input ./input/module.h5p \
+  --output ./out \
   --format scorm \
-  --mastery-score 75 \
-  --language de \
-  --output ./out/module.zip \
-  ./input/module.h5p
+  --masteryScore 75 \
+  --language de
 
-# Export an .h5p package to Standalone HTML (folder with index.html + index/<media>)
+# Standalone HTML -> ./out/module/HTML/ (index.html + index/<media>)
 cargo run --release -p h5p-export -- \
-  --assets ./assets/h5p \
-  --format html \
-  --output ./out/module-html \
-  ./input/module.h5p
+  --input ./input/module.h5p \
+  --output ./out \
+  --format html
 
-# Export an .h5p package to Standalone HTML as one .zip (same layout as the folder)
+# Standalone HTML as one .zip (same layout) -> ./out/module/HTML-ZIP/module.zip
 cargo run --release -p h5p-export -- \
-  --assets ./assets/h5p \
-  --format htmlzip \
-  --output ./out/module-htmlzip \
-  ./input/module.h5p
+  --input ./input/module.h5p \
+  --output ./out \
+  --format htmlzip
+
+# All options
+cargo run --release -p h5p-export -- --help
 ```
 
 ## Automated Releases (CI/CD)
