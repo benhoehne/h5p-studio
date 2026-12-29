@@ -2,15 +2,13 @@ use crate::defaults::{
     default_client_l10n, default_copyright_semantics, default_metadata_semantics,
 };
 use crate::libraries::LibraryStore;
-use crate::package::{find_libraries_in_params, find_missing_addons};
+use crate::package::player_root_libraries;
 use crate::server::AppState;
-use crate::types::LibraryId;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashSet;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct RenderQuery {
@@ -157,16 +155,7 @@ pub async fn render_player(
         .into_response();
     };
 
-    let mut roots: HashSet<LibraryId> = h5p_json
-        .preloaded_dependencies
-        .iter()
-        .map(|d| d.id())
-        .collect();
-    find_libraries_in_params(&content_json, &mut roots);
-    let addons = find_missing_addons(&content_json, &view, &roots);
-    roots.extend(addons);
-    let mut root_vec: Vec<LibraryId> = roots.into_iter().collect();
-    root_vec.push(main_id.clone());
+    let root_vec = player_root_libraries(&h5p_json, &main_id, &content_json, &view);
 
     let (ordered_libs, missing_libs) =
         LibraryStore::collect_dependencies(&view, &root_vec, false, false);
