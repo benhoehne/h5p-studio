@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 use walkdir::WalkDir;
 
-const LOAD_FILE_OVERRIDES_JS: &str = include_str!("../assets/load_file_overrides.js");
+const LIBRARY_FILES_JS: &str = include_str!("../assets/library_files.js");
 
 pub struct BundledExport {
     pub html: String,
@@ -266,7 +266,7 @@ pub fn build_export_bundle(
     if !unused_resources.is_empty() {
         let json_map = escape_json_for_script(&serde_json::to_string(&unused_resources)?);
         scripts_bundle.push_str(&format!(
-            "var furtherH5PInlineResources={json_map};\n{LOAD_FILE_OVERRIDES_JS}\n"
+            "var h5pStudioLibraryFiles={json_map};\n{LIBRARY_FILES_JS}\n"
         ));
     }
 
