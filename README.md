@@ -151,5 +151,5 @@ cargo run --release -p h5p-export -- --help
 
 ## License
 
-MIT License — Copyright (c) 2026 **evoltas GmbH**. See [`LICENSE`](./LICENSE) for details.
+MIT License — Copyright (c) 2026 **evoltas GmbH**. See [`LICENSE`](./LICENSE) for details. Notices for third-party parts of the SCORM export are in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
