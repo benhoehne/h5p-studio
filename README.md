@@ -12,7 +12,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — no third-party content type libraries are bundled in the installer; libraries are loaded on demand from the H5P Content Type Hub (`https://api.h5p.org/v1`) and cached locally for full offline editing
 - **Native SCORM 1.2 & Standalone HTML Export (`crates/h5p-export`)**
   - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`), **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`) or **File → Export to Standalone HTML (.zip)…** (one `.zip` with `index.html` + `index/<media>`)
-  - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and clean-room `h5p-adaptor.js`
+  - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and a small SCORM 1.2 `h5p-adaptor.js`
   - Also ships as a fast standalone batch CLI (`h5p-export`)
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior

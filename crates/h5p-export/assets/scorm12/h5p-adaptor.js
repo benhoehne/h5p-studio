@@ -1,4 +1,4 @@
-/* Clean-room H5P xAPI -> SCORM 1.2 adaptor for H5P Studio */
+/* H5P xAPI -> SCORM 1.2 adaptor for H5P Studio */
 (function () {
   if (typeof pipwerks === 'undefined' || !pipwerks.SCORM) {
     return;
