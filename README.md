@@ -32,10 +32,7 @@ Prebuilt installers are published on the [GitHub Releases](https://github.com/be
 
 > **Auto-Updates:** H5P Studio checks GitHub Releases (`latest.json`) automatically on startup using Ed25519 signature verification (configurable in **Settings → General**, or trigger manually via **Check for Updates…**).
 
-> **macOS note:** Current macOS builds are ad-hoc signed (not yet Apple-notarized). On first launch, right-click **H5P Studio.app → Open**, or run:
-> ```bash
-> xattr -dr com.apple.quarantine "/Applications/H5P Studio.app"
-> ```
+> **macOS note:** Releases after v0.3.7 are signed with a Developer ID and notarized by Apple, so they open without extra steps. v0.3.7 and older are ad-hoc signed: right-click **H5P Studio.app → Open** on first launch.
 
 ## Content Type Hub & Custom Hubs (Catharsis)
 
@@ -144,7 +141,10 @@ cargo run --release -p h5p-export -- \
 ## Automated Releases (CI/CD)
 
 - **CI (`.github/workflows/ci.yml`):** Runs UI build, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` on macOS, Linux, and Windows.
-- **Release (`.github/workflows/release.yml`):** Pushing a version tag (e.g. `git tag -a v0.2.1 -m "H5P Studio v0.2.1" && git push origin v0.2.1`) fetches official H5P Core 1.28 & Editor 1.28 and builds/publishes macOS (`.dmg`), Windows (`.exe` + `.msi`), Linux (`.deb` + `.AppImage`), and `SHA256SUMS.txt` to GitHub Releases.
+- **Release:** in three steps, so that the macOS app can be signed and notarized on the maintainer's Mac:
+  1. Tag locally (`git tag -a v0.3.8 -m "H5P Studio v0.3.8"`) and run `scripts/package-macos.sh --tag v0.3.8`. It builds, signs, notarizes and staples the universal macOS app, its `.dmg` and the updater archive. Problems with signing show up here, before anything is pushed.
+  2. `git push origin v0.3.8` starts `.github/workflows/release.yml`. It fetches official H5P Core 1.28 & Editor 1.28, builds Windows (`.exe` + `.msi`) and Linux (`.deb` + `.AppImage`), and puts them into a **draft** release.
+  3. `scripts/finish-release.sh v0.3.8` checks all files and writes `latest.json` and `SHA256SUMS.txt`; with `--publish` it uploads them and makes the release public. Installed apps see the update only then.
 
 ## License
 
