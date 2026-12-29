@@ -77,8 +77,11 @@ impl LibraryStore {
         }
     }
 
-    /// Builds (or shares) a session's library view: embedded libraries as lowest-precedence
-    /// fallback, overridden by the prepared installed view (`user > v128 > classic > embedded`).
+    /// Builds (or shares) a session's library view: the prepared installed view
+    /// (`user > v128 > classic`) plus the libraries embedded in the document. Where both have the
+    /// same major.minor, the installed one is used unless the embedded patch is strictly newer,
+    /// so opening and saving a file never puts an older patch into it. The view belongs to the
+    /// session; nothing is installed.
     pub fn merged_view(
         &self,
         set: LibrarySet,
@@ -88,12 +91,14 @@ impl LibraryStore {
         let Some(local) = session_libs.filter(|m| !m.is_empty()) else {
             return prepared;
         };
-        let mut out = HashMap::with_capacity(local.len() + prepared.len());
+        let mut out = HashMap::clone(&prepared);
         for (k, v) in local {
-            out.insert(k.clone(), v.clone());
-        }
-        for (k, v) in prepared.iter() {
-            out.insert(k.clone(), v.clone());
+            let installed_wins = prepared
+                .get(k)
+                .is_some_and(|inst| inst.meta.patch_version >= v.meta.patch_version);
+            if !installed_wins {
+                out.insert(k.clone(), v.clone());
+            }
         }
         Arc::new(out)
     }
