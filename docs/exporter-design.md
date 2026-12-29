@@ -69,7 +69,11 @@ Note on `imsmanifest.xml` validity `[read from code]`: `simple-scorm-packager 0.
 - Appended to the script bundle `[read from code]`:
   1. `H5P.getPath` override so `data:` URIs and relative paths work without a server host prefix.
   2. If any non-editor runtime library files were not already inlined (excluding `language/`, `semantics.json`, `icon.svg`, `upgrades.js`, `presave.js`, and `library.json` except `H5P.Timeline-*`, keeping `.js`/`.css`/`.json`/audio/video/image files without `"font"` in the path): a `var furtherH5PInlineResources = { "<Lib-X.Y>/<file>": "data:<mime>;base64,..." };` map plus `loadFileOverrides.js` overriding `H5P.ContentType.prototype.getLibraryFilePath`, `HTMLScriptElement.prototype.setAttribute`, `HTMLLinkElement.prototype.setAttribute`, and `fetch` `[read from code]`.
-- In Rust (`crates/h5p-export`), we do **not** need `uglify-js` — concatenating the already-minified Core 1.28 & library scripts directly (with `;\n` separators and `</script>` escaping) avoids an external JS minifier dependency and eliminates JS parse-error risks `[assumed]`.
+- **Our page builder** (`crates/h5p-export`: `bundle.rs`, `inline.rs`, `later_files.rs`, `assets/export_page.js`) works from a functional description of what H5P core, the libraries and an LMS need (December 2026), not from the steps above:
+  - Every script and stylesheet has its own element, with a comment that names file, source, author and license. An unfinished statement or comment in one file can't affect the next.
+  - `later_files.rs` picks the library files a script may ask for while the content runs. It leaves out what only the editor, a build or a reader of the documentation uses, and fonts and pictures that a stylesheet already brings along. Unknown files count as needed.
+  - `export_page.js` holds what depends on the address the page is open at: `H5P.getPath`, the embed code and `?embed=true`.
+- In Rust (`crates/h5p-export`), we do **not** need `uglify-js` — embedding the already-minified Core 1.28 & library scripts as they are (with `</script` escaped) avoids an external JS minifier dependency and eliminates JS parse-error risks `[assumed]`.
 
 ### 2.2 Styles and Core 1.28 CSS Nesting Preservation
 - Core 1.28 styles are loaded in `H5PCore::$styles` order `[read from code]`:
@@ -145,7 +149,7 @@ We will **not** assert byte-for-byte equality with `h5p-export-cli` (differences
 - **Goal:** Create `crates/h5p-export` workspace crate that turns an `h5p-core` session (or `.h5p` file) into a working stand-alone HTML folder (`index.html` + `index/<media>`).
 - **Steps:**
   1. Add `crates/h5p-export` to root `Cargo.toml` depending on `h5p-core`, `base64`, `mime_guess`, `zip`, `serde`, `serde_json`.
-  2. Implement script bundler (Core 1.28 `player_core_scripts` + topologically ordered `preloadedJs`, `/*!@license ...*/` headers, `</script>` escaping, `H5P.getPath` override, map of the remaining library files + `library_files.js`).
+  2. Implement script bundler (Core 1.28 `player_core_scripts` + topologically ordered `preloadedJs`, a notice before each file, `</script` escaping, map of the remaining library files + `library_files.js`, `export_page.js`).
   3. Implement nesting-safe CSS bundler (Core 1.28 `core_styles` + `preloadedCss`, recursive `@import`, `url(...)` → base64 `data:` URI rewriting with redundant legacy font removal, zero stripping of CSS nesting).
   4. Implement `brand.rs` (porting WCAG contrast & `--h5p-theme-*` variable generation from `src/brand.ts`) and `ExportOptions`.
   5. Implement `export_html_external(...)` writing `index.html` + `index/<media>` cleanly.

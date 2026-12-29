@@ -2,6 +2,8 @@ mod archive;
 pub mod brand;
 pub mod bundle;
 pub mod css;
+mod inline;
+mod later_files;
 pub mod scorm;
 
 pub use scorm::{export_scorm12, export_session_scorm12};
