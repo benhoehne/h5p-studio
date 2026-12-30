@@ -13,6 +13,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
 - **Native SCORM 1.2 & Standalone HTML Export (`crates/h5p-export`)**
   - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`), **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`) or **File → Export to Standalone HTML (.zip)…** (one `.zip` with `index.html` + `index/<media>`)
   - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and a small SCORM 1.2 `h5p-adaptor.js`
+  - Exported pages load no fonts or stylesheets from other servers: such an `@import` or `@font-face` source in a library is left out, and the text uses the next font of the list
   - Also ships as a fast standalone batch CLI (`h5p-export`)
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior

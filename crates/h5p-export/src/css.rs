@@ -1,3 +1,4 @@
+use crate::remote_fonts::without_remote_fonts;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use std::collections::HashSet;
@@ -55,19 +56,26 @@ fn mime_for_asset(path: &Path) -> &'static str {
     }
 }
 
+/// An address on a server, with or without protocol.
+pub(crate) fn is_remote(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "//"]
+        .iter()
+        .any(|start| lower.starts_with(start))
+}
+
 fn is_external_or_data(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.is_empty()
         || lower.starts_with("data:")
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("//")
+        || is_remote(&lower)
         || lower.starts_with('#')
         || lower.starts_with("about:")
 }
 
 /// Processes a stylesheet (resolving `@import` recursively and inlining relative `url(...)` as
 /// base64 `data:` URIs) while preserving all CSS nesting, `@layer`, and `@container` syntax intact.
+/// Stylesheets and fonts of other servers are left out: an export must not contact a font server.
 pub fn process_stylesheet(
     root_dir: &Path,
     rel_file: &str,
@@ -79,7 +87,7 @@ pub fn process_stylesheet(
     let expanded = inline_imports(
         root_dir,
         Path::new(rel_file),
-        css_text,
+        &without_remote_fonts(css_text),
         used_files,
         &mut visited,
         0,
@@ -152,7 +160,7 @@ fn inline_imports(
                                         let nested = inline_imports(
                                             root_dir,
                                             &norm,
-                                            &imported_raw,
+                                            &without_remote_fonts(&imported_raw),
                                             used_files,
                                             visited,
                                             depth + 1,
@@ -241,7 +249,7 @@ fn rewrite_urls_in_css(
     out
 }
 
-fn parse_url_call(css: &str, start_after_paren: usize) -> Option<(&str, usize)> {
+pub(crate) fn parse_url_call(css: &str, start_after_paren: usize) -> Option<(&str, usize)> {
     let bytes = css.as_bytes();
     let mut i = start_after_paren;
     let mut quote: Option<u8> = None;
