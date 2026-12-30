@@ -15,6 +15,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and a small SCORM 1.2 `h5p-adaptor.js`
   - Exported pages load no fonts or stylesheets from other servers: such an `@import` or `@font-face` source in a library is left out, and the text uses the next font of the list
   - Also ships as a fast standalone batch CLI (`h5p-export`)
+  - A package without `content/content.json` is refused with an error, in the app and in the CLI
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior
   - **Content Type Hub (Official H5P Hub & [Catharsis](https://github.com/otacke/catharsis)):** Connects to the official H5P Hub (`https://api.h5p.org/v1`) on first load to browse and install official content types with one click, or switch to a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub server URL or pure **Offline** mode in **Settings → Libraries**

@@ -127,7 +127,9 @@ We will **not** assert byte-for-byte equality with `h5p-export-cli` (differences
 2. **`imsmanifest.xml` structure & XSD validity:**
    - Valid XML parsing cleanly; `<manifest>` declares SCORM 1.2 schema & namespaces; `<organization>` and `<item>` identifiers are valid `xs:ID`; `<metadata>` precedes `<adlcp:masteryscore>`; `<adlcp:masteryscore>` matches requested score (including `0`); `<resource>` lists every non-manifest, non-XSD, non-metadata file present in the ZIP and no missing paths `[read from code]` `[assumed]`.
    - When `xmllint` is installed locally, `tests/scorm_schemas.rs` validates `imsmanifest.xml` and `metadata.xml` against the bundled `.xsd` schemas.
+   - `metadata.xml` names the author with the role `Author`; a language that is no valid tag is written as `x-none`.
 3. **HTML & CSS integrity:**
+   - Stylesheets and fonts on other servers (`@import`, `src` in `@font-face`) are left out (`remote_fonts.rs`), so a page contacts no font server. Pictures on servers and addresses in the content stay.
    - `index.html` parses with valid `H5PIntegration` JSON (`contents["cid-..."].jsonContent` parses as JSON and all local media paths exist on disk/in ZIP) `[assumed]`.
    - Core 1.28 nested CSS selectors (e.g. `.h5p-theme-button` rules following nested blocks in `H5P.Components` / `h5p-theme.css`) survive intact in `<style>` `[read from code]` `[assumed]`.
    - Zero unresolved relative `url(...)` references to local `.woff`/`.woff2`/`.svg`/`.png` font or theme assets `[assumed]`.
