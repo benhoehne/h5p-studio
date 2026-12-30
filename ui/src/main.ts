@@ -285,7 +285,7 @@ async function checkSessionLibraryUpdates(sessionId: string) {
         `Installed/updated ${count} ${count === 1 ? 'library' : 'libraries'} into H5P Studio`,
         'ok'
       );
-      loadSessionFrames(currentDoc);
+      await reloadSessionFrames();
     }
   } catch (err) {
     console.warn('Library update check failed:', err);
@@ -341,6 +341,17 @@ function loadSessionFrames(doc: DocumentSummary) {
   if (doc.sourcePath) {
     void checkSessionLibraryUpdates(doc.sessionId);
   }
+}
+
+/** Loads the open document into the frames again, with the changes not saved yet. */
+async function reloadSessionFrames() {
+  await livePreview.exclusive(async () => {
+    if (!currentDoc) return;
+    if (await isDirty()) {
+      await applyEditorContent(await requestEditorContent(false, true));
+    }
+    loadSessionFrames(currentDoc);
+  });
 }
 
 function setDirtyState(dirty: boolean) {
@@ -909,8 +920,10 @@ async function init() {
     appSettings.editorLanguage = lang;
     void invoke('update_settings', { patch: { editorLanguage: lang } });
     if (currentDoc) {
-      setStatus(`Editor language set to ${lang}`, 'ok');
-      loadSessionFrames(currentDoc);
+      reloadSessionFrames().then(
+        () => setStatus(`Editor language set to ${lang}`, 'ok'),
+        () => setStatus('The editor uses the new language after the document is opened again', 'err')
+      );
     }
   });
 
