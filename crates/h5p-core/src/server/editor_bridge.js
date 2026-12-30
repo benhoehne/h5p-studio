@@ -90,6 +90,26 @@
     } catch (_) {}
   });
 
+  // H5P takes over a text field on its change event and rich text when its editor closes. A menu
+  // shortcut causes neither, so the text typed last would be missing. The cursor stays in place.
+  function commitActiveField() {
+    const innerWin = editor.iframeWindow;
+    if (!innerWin) return;
+    const rich = innerWin.H5PEditor && innerWin.H5PEditor.Html && innerWin.H5PEditor.Html.current;
+    if (rich) {
+      rich.validate();
+    }
+    const el = innerWin.document.activeElement;
+    const isText =
+      el &&
+      (el.tagName === 'TEXTAREA' ||
+        (el.tagName === 'INPUT' &&
+          ['checkbox', 'radio', 'file', 'button', 'submit'].indexOf(el.type) === -1));
+    if (isText) {
+      el.dispatchEvent(new innerWin.Event('change', { bubbles: true }));
+    }
+  }
+
   function captureSnapshot() {
     var t0 = performance.now();
     var selector = editor.selector;
@@ -182,6 +202,13 @@
     }
     if (msg.type === 'h5p-request-content') {
       const requestId = msg.requestId;
+      if (msg.commit) {
+        try {
+          commitActiveField();
+        } catch (e) {
+          console.warn('Could not take over the active field:', e);
+        }
+      }
       if (msg.strict) {
         editor.getContent(
           function (content) {
