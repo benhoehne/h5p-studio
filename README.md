@@ -46,7 +46,7 @@ Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** wi
 
 - **`crates/h5p-core`** — OS-agnostic Rust engine:
   - Declarative H5P Core 1.28 / Editor 1.28 asset manifest (`assets/h5p/core-1.28.toml`)
-  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + embedded package fallback) with multi-version resolution (`machineName-major.minor`)
+  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + the libraries inside the opened package, used for that document when missing or a newer patch) with multi-version resolution (`machineName-major.minor`)
   - Built-in H5P Content Type Hub & Catharsis HTTP client (`hub.rs`, pure-Rust `rustls`)
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support
