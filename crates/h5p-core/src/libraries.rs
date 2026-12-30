@@ -269,6 +269,10 @@ impl InstalledLibrary {
     }
 
     pub fn read_language_raw(&self, lang: &str) -> Option<String> {
+        let is_code = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        if !lang.bytes().all(is_code) {
+            return None;
+        }
         let lang_dir = self.dir.join("language");
         let candidate = lang_dir.join(format!("{lang}.json"));
         if candidate.is_file() {

@@ -406,7 +406,10 @@ async fn handle_file_upload(
             if let Ok(txt) = field.text().await {
                 if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                     if let Some(t) = v.get("type").and_then(|s| s.as_str()) {
-                        field_type = t.to_string();
+                        field_type = match t {
+                            "image" | "video" | "audio" => t.to_string(),
+                            _ => "file".to_string(),
+                        };
                     }
                 }
             }
@@ -447,6 +450,14 @@ async fn handle_file_upload(
 
     let unique = format!("{}-{}.{ext}", field_type, Uuid::new_v4().simple());
     let rel_path = format!("{subdir}/{unique}");
+    if !crate::paths::is_plain_relative_path(&rel_path) {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid file name"})),
+        )
+            .into_response();
+    }
     let dst = tmp_dir.join(&rel_path);
     if let Some(parent) = dst.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
