@@ -51,6 +51,8 @@ pub fn escape_xml(raw: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // XML 1.0 has no way to write these.
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
             _ => out.push(ch),
         }
     }
@@ -118,9 +120,27 @@ pub fn build_imsmanifest_xml(
     )
 }
 
+/// A language tag as `xs:language` allows it. `x-none` is what the IMS binding uses for text
+/// without a language.
+fn xml_language(raw: &str) -> String {
+    let tag = raw.trim().replace('_', "-");
+    let mut parts = tag.split('-');
+    let is_part = |part: &str| (1..=8).contains(&part.len());
+    let valid = parts
+        .next()
+        .is_some_and(|first| is_part(first) && first.bytes().all(|b| b.is_ascii_alphabetic()))
+        && parts.all(|part| is_part(part) && part.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if valid {
+        tag
+    } else {
+        "x-none".to_string()
+    }
+}
+
+/// Builds a `metadata.xml` that is valid against the IMS metadata schema in the package.
 pub fn build_metadata_xml(title: &str, language: &str, author: &str, size_bytes: u64) -> String {
     let title_xml = escape_xml(title);
-    let lang_xml = escape_xml(language);
+    let lang_xml = xml_language(language);
     let author_xml = escape_xml(author);
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
@@ -136,6 +156,14 @@ pub fn build_metadata_xml(title: &str, language: &str, author: &str, size_bytes:
       <langstring xml:lang="{lang_xml}">1.0.0</langstring>
     </version>
     <contribute>
+      <role>
+        <source>
+          <langstring xml:lang="x-none">LOMv1.0</langstring>
+        </source>
+        <value>
+          <langstring xml:lang="x-none">Author</langstring>
+        </value>
+      </role>
       <centity>
         <vcard>BEGIN:VCARD&#10;FN:{author_xml}&#10;END:VCARD</vcard>
       </centity>

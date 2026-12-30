@@ -126,7 +126,7 @@ We will **not** assert byte-for-byte equality with `h5p-export-cli` (differences
 1. **File lists:** For each of the 4 fixtures, the set of relative paths inside `SCORM/<name>.zip` and under `HTML/` matches the reference output (same media files, `index.html`, `imsmanifest.xml`, `metadata.xml`, 4 `.xsd` files, `SCORM_API_wrapper.js`, `h5p-adaptor.js`).
 2. **`imsmanifest.xml` structure & XSD validity:**
    - Valid XML parsing cleanly; `<manifest>` declares SCORM 1.2 schema & namespaces; `<organization>` and `<item>` identifiers are valid `xs:ID`; `<metadata>` precedes `<adlcp:masteryscore>`; `<adlcp:masteryscore>` matches requested score (including `0`); `<resource>` lists every non-manifest, non-XSD, non-metadata file present in the ZIP and no missing paths `[read from code]` `[assumed]`.
-   - When `xmllint` is installed locally, validate `imsmanifest.xml` against the bundled `.xsd` schemas `[assumed]`.
+   - When `xmllint` is installed locally, `tests/scorm_schemas.rs` validates `imsmanifest.xml` and `metadata.xml` against the bundled `.xsd` schemas.
 3. **HTML & CSS integrity:**
    - `index.html` parses with valid `H5PIntegration` JSON (`contents["cid-..."].jsonContent` parses as JSON and all local media paths exist on disk/in ZIP) `[assumed]`.
    - Core 1.28 nested CSS selectors (e.g. `.h5p-theme-button` rules following nested blocks in `H5P.Components` / `h5p-theme.css`) survive intact in `<style>` `[read from code]` `[assumed]`.
