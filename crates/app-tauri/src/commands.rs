@@ -1346,8 +1346,8 @@ mod tests {
         assert_eq!(sanitize_export_stem(&dot), "a".repeat(MAX_STEM_BYTES - 2));
     }
 
-    #[test]
-    fn a_damaged_start_file_gives_a_new_document_and_the_reason() {
+    #[tokio::test]
+    async fn a_damaged_start_file_gives_a_new_document_and_the_reason() {
         let ws = test_workspace();
         let tmp = tempfile::tempdir().unwrap();
         let broken = tmp.path().join("broken.h5p");
@@ -1385,6 +1385,19 @@ mod tests {
             crate::windows::choose_open_target(&infos, Some("main"), &good),
             OpenTarget::Reuse("main".into())
         );
+        let other = ws.create_new(LibrarySet::V128).unwrap();
+        ws.save_session(
+            &other.session_id,
+            SavePayload {
+                main_library: "Test.Main 1.1".into(),
+                params: serde_json::json!({}),
+                metadata: serde_json::json!({ "title": "Good" }),
+            },
+            Some(good.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.open_h5p(&good, LibrarySet::V128).unwrap().title, "Good");
     }
 
     #[test]
