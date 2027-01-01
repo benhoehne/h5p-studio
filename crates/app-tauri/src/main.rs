@@ -2,6 +2,7 @@
 
 mod commands;
 mod menu;
+mod question;
 mod settings;
 mod windows;
 

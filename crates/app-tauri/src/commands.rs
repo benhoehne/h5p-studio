@@ -1,4 +1,5 @@
 use crate::menu;
+use crate::question;
 use crate::settings::{AppSettings, WindowBounds};
 use crate::windows::{
     capture_window_bounds, choose_open_target, focused_window, spawn_document_window, OpenTarget,
@@ -937,28 +938,14 @@ pub async fn ask_install(app: AppHandle, request: InstallRequest) -> bool {
     let window = label
         .and_then(|label| app.get_webview_window(&label))
         .or_else(|| focused_window(&app));
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .message(request.question())
-        .title("Install Libraries")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install".into(),
-            // macOS binds the Escape key to a button with this title only.
-            "Cancel".into(),
-        ));
-    if let Some(window) = &window {
-        dialog = dialog.parent(window);
-    }
-    dialog.show_with_result(move |res| {
-        let _ = tx.send(res);
-    });
-    match rx.await {
-        Ok(MessageDialogResult::Ok | MessageDialogResult::Yes) => true,
-        Ok(MessageDialogResult::Custom(button)) => button == "Install",
-        _ => false,
-    }
+    question::confirm(
+        &app,
+        window,
+        "Install Libraries",
+        request.question(),
+        "Install",
+    )
+    .await
 }
 
 /// Offers the libraries an opened document brings along, as set in "Library import". Returns how
