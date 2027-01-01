@@ -33,6 +33,7 @@ impl CoreAssetManifest {
 pub struct H5pAssetPaths {
     pub core_dir: PathBuf,
     pub editor_dir: PathBuf,
+    /// Its sibling `bundled-libraries` is a layer of its own, see [`Self::bundled_libraries_dir`].
     pub classic_libraries_dir: PathBuf,
     pub v128_libraries_dir: Option<PathBuf>,
     pub user_libraries_dir: Option<PathBuf>,
@@ -42,6 +43,14 @@ pub struct H5pAssetPaths {
 }
 
 impl H5pAssetPaths {
+    /// Libraries that ship with the app: the lowest layer of the library store, in every library
+    /// set. The folder lies next to `classic_libraries_dir` (`<root>/bundled-libraries`, see
+    /// `scripts/fetch-mathdisplay.sh`) and may be missing.
+    pub fn bundled_libraries_dir(&self) -> PathBuf {
+        self.classic_libraries_dir
+            .with_file_name("bundled-libraries")
+    }
+
     /// Auto-discovers H5P assets from:
     /// 1. `H5P_STUDIO_ASSETS_DIR` env var
     /// 2. Explicit candidate root directories (e.g. bundled Resources or repo `./assets/h5p`)
@@ -70,7 +79,6 @@ impl H5pAssetPaths {
         for root in candidates {
             let core_dir = root.join("core");
             let editor_dir = root.join("editor");
-            let classic_libraries_dir = root.join("libraries");
             let v128_candidate = root.join("libraries-v128");
             if core_dir.join("js/h5p.js").is_file()
                 && editor_dir.join("scripts/h5peditor.js").is_file()
@@ -84,9 +92,12 @@ impl H5pAssetPaths {
                 return Ok(Self {
                     core_dir: core_dir.canonicalize().unwrap_or(core_dir),
                     editor_dir: editor_dir.canonicalize().unwrap_or(editor_dir),
-                    classic_libraries_dir: classic_libraries_dir
+                    // Only the root is resolved: `libraries` may be a link, and the bundled
+                    // libraries are found next to it.
+                    classic_libraries_dir: root
                         .canonicalize()
-                        .unwrap_or(classic_libraries_dir),
+                        .unwrap_or_else(|_| root.clone())
+                        .join("libraries"),
                     v128_libraries_dir: v128_libraries_dir.map(|p| p.canonicalize().unwrap_or(p)),
                     user_libraries_dir,
                     mathjax_dir: mathjax_dir.map(|p| p.canonicalize().unwrap_or(p)),

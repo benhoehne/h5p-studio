@@ -77,6 +77,13 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Build H5P.MathDisplay 1.0.50 (formulas without an installed library)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-mathdisplay.sh
+          test -f assets/h5p/bundled-libraries/H5P.MathDisplay-1.0/library.json
+
       - name: Install UI dependencies
         shell: bash
         run: npm --prefix ui ci

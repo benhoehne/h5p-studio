@@ -26,11 +26,13 @@ pub struct LibraryStore {
 
 impl LibraryStore {
     pub fn scan(paths: &H5pAssetPaths) -> Result<Self> {
-        let classic = if paths.classic_libraries_dir.is_dir() {
-            scan_dir(&paths.classic_libraries_dir)?
-        } else {
-            HashMap::new()
-        };
+        // The bundled libraries are the lowest layer: whatever is installed wins over them.
+        let mut classic = HashMap::new();
+        for dir in [&paths.bundled_libraries_dir(), &paths.classic_libraries_dir] {
+            if dir.is_dir() {
+                classic.extend(scan_dir(dir)?);
+            }
+        }
         let v128_overlay = match &paths.v128_libraries_dir {
             Some(dir) if dir.is_dir() => scan_dir(dir)?,
             _ => HashMap::new(),
@@ -78,7 +80,7 @@ impl LibraryStore {
     }
 
     /// Builds (or shares) a session's library view: the prepared installed view
-    /// (`user > v128 > classic`) plus the libraries embedded in the document. Where both have the
+    /// (`user > v128 > classic > bundled`) plus the libraries embedded in the document. Where both have the
     /// same major.minor, the installed one is used unless the embedded patch is strictly newer,
     /// so opening and saving a file never puts an older patch into it. The view belongs to the
     /// session; nothing is installed.
