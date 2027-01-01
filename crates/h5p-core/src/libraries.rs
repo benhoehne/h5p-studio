@@ -14,6 +14,14 @@ pub struct InstalledLibrary {
     pub dir: PathBuf,
 }
 
+/// A library found for a requested version, see [`LibraryStore::resolve_noting_version`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedLibrary<'a> {
+    pub library: &'a InstalledLibrary,
+    /// The requested minor version is not there; `library` is the newest one of the same major.
+    pub other_minor: bool,
+}
+
 /// Zero-copy layered library index keyed by `(machineName, major, minor)`.
 /// Supports multiple versions of the same library side by side and switches
 /// instantaneously between `v128` and `classic` without copying files.
@@ -107,14 +115,30 @@ impl LibraryStore {
         view: &'a HashMap<LibraryId, InstalledLibrary>,
         id: &LibraryId,
     ) -> Option<&'a InstalledLibrary> {
-        if let Some(exact) = view.get(id) {
-            return Some(exact);
+        Self::resolve_noting_version(view, id).map(|found| found.library)
+    }
+
+    /// Like [`LibraryStore::resolve`], and tells whether another minor version than the one asked
+    /// for was taken, because that one is not in the view.
+    pub fn resolve_noting_version<'a>(
+        view: &'a HashMap<LibraryId, InstalledLibrary>,
+        id: &LibraryId,
+    ) -> Option<ResolvedLibrary<'a>> {
+        if let Some(library) = view.get(id) {
+            return Some(ResolvedLibrary {
+                library,
+                other_minor: false,
+            });
         }
         view.values()
             .filter(|lib| {
                 lib.id.machine_name == id.machine_name && lib.id.major_version == id.major_version
             })
             .max_by_key(|lib| (lib.id.minor_version, lib.meta.patch_version))
+            .map(|library| ResolvedLibrary {
+                library,
+                other_minor: true,
+            })
     }
 
     pub fn latest_by_machine(
