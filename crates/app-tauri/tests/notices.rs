@@ -76,3 +76,40 @@ fn every_list_names_all_asset_folders() {
     assert!(read("scripts/check-notices.sh")
         .contains("assets/h5p/bundled-libraries/H5P.MathDisplay-1.0/LICENSE.txt"));
 }
+
+/// Every font of the interface has its license text next to it, so the built interface ships it,
+/// and an entry in the notices. The copyright line has to be the one inside the font file.
+#[test]
+fn interface_fonts_have_their_license() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let notices = fs::read_to_string(root.join("THIRD_PARTY_NOTICES.md")).unwrap();
+    let fonts = root.join("ui/public/fonts");
+    let names: Vec<String> = fs::read_dir(&fonts)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with(".txt") && !name.starts_with('.'))
+        .collect();
+    assert!(!names.is_empty());
+    for name in names {
+        let family = name.split(['-', '.']).next().unwrap();
+        let file = format!("{family}-OFL.txt");
+        let license = fs::read_to_string(fonts.join(&file))
+            .unwrap_or_else(|e| panic!("{name}: no license text {file}: {e}"));
+        assert!(license.contains("SIL OPEN FONT LICENSE Version 1.1"));
+        assert!(license.contains("OTHER DEALINGS IN THE FONT SOFTWARE."));
+
+        let copyright = license.lines().next().unwrap();
+        assert!(copyright.starts_with("Copyright "), "{file}: {copyright}");
+        assert!(notices.contains(copyright), "{file}: not in the notices");
+        assert!(notices.contains(&format!("`ui/public/fonts/{file}`")));
+        // The name table of a font is UTF-16. The quotation marks further on differ.
+        let holder = copyright.split(" (").next().unwrap();
+        let utf16: Vec<u8> = holder.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let font = fs::read(fonts.join(&name)).unwrap();
+        assert!(
+            font.windows(utf16.len()).any(|bytes| bytes == utf16),
+            "{name}: its copyright line is not the one in {file}"
+        );
+    }
+    assert!(notices.contains("SIL OPEN FONT LICENSE Version 1.1"));
+}
