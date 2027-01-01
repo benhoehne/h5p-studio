@@ -5,7 +5,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
 ## Features
 
 - **Native H5P Core 1.28 Editor & Live Preview**
-  - **Editor**, **Preview**, and **Split View** (with draggable divider)
+  - **Editor**, **Preview**, and **Split View** (with draggable divider; the preview follows changes in the editor)
   - Responsive **Preview Width** switcher (`600px`, `1000px`, `1240px`, `Full`) while keeping the editor comfortably capped at `1000px`
   - Built-in collapsible **xAPI Event Inspector** in Preview/Split view
   - Multi-window editing with native macOS/Windows/Linux menus, recent files, drag-and-drop, crash recovery, and unsaved-changes protection

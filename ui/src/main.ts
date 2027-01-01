@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { LivePreview } from './live-preview';
 
 type LibrarySet = 'v128' | 'classic';
 type ViewMode = 'edit' | 'preview' | 'split';
@@ -284,7 +285,7 @@ async function checkSessionLibraryUpdates(sessionId: string) {
         `Installed/updated ${count} ${count === 1 ? 'library' : 'libraries'} into H5P Studio`,
         'ok'
       );
-      loadSessionFrames(currentDoc);
+      await reloadSessionFrames();
     }
   } catch (err) {
     console.warn('Library update check failed:', err);
@@ -325,6 +326,7 @@ function loadSessionFrames(doc: DocumentSummary) {
   baselineSnapshot = null;
   baselineFailed = doc.dirty;
   baselineGeneration += 1;
+  livePreview.reset();
   clearXapiLog();
   const bust = Date.now();
   const lang = currentUiLang();
@@ -339,6 +341,17 @@ function loadSessionFrames(doc: DocumentSummary) {
   if (doc.sourcePath) {
     void checkSessionLibraryUpdates(doc.sessionId);
   }
+}
+
+/** Loads the open document into the frames again, with the changes not saved yet. */
+async function reloadSessionFrames() {
+  await livePreview.exclusive(async () => {
+    if (!currentDoc) return;
+    if (await isDirty()) {
+      await applyEditorContent(await requestEditorContent(false, true));
+    }
+    loadSessionFrames(currentDoc);
+  });
 }
 
 function setDirtyState(dirty: boolean) {
@@ -426,7 +439,11 @@ async function isDirty(): Promise<boolean> {
   }
 }
 
-function requestEditorContent(strict: boolean): Promise<SavePayload> {
+/**
+ * `commit` also takes over the text of the field the cursor is in. For actions of the user only: in
+ * the background it would interfere with typing.
+ */
+function requestEditorContent(strict: boolean, commit: boolean): Promise<SavePayload> {
   return new Promise((resolve, reject) => {
     const win = $frameEditor.contentWindow;
     if (!win) {
@@ -449,22 +466,42 @@ function requestEditorContent(strict: boolean): Promise<SavePayload> {
         reject(err);
       },
     });
-    win.postMessage({ type: 'h5p-request-content', requestId, strict }, '*');
+    win.postMessage({ type: 'h5p-request-content', requestId, strict, commit }, '*');
   });
 }
 
+async function applyEditorContent(payload: SavePayload) {
+  currentDoc = await invoke<DocumentSummary>('apply_preview_state', { payload });
+  void updateChrome();
+}
+
+function loadPreviewFrame() {
+  if (!currentDoc) return;
+  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}&width=${currentUiWidth()}`;
+}
+
+const LIVE_PREVIEW_INTERVAL_MS = 700;
+
+const livePreview = new LivePreview<SavePayload>(
+  () => requestEditorContent(false, false),
+  async (payload) => {
+    await applyEditorContent(payload);
+    loadPreviewFrame();
+  }
+);
+
 async function syncAndRefreshPreview() {
   if (!currentDoc) return;
-  try {
-    const payload = await requestEditorContent(false);
-    currentDoc = await invoke<DocumentSummary>('apply_preview_state', {
-      payload,
-    });
-    void updateChrome();
-  } catch {
-    // Fall back to existing state if editor has no selection yet
-  }
-  $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}&width=${currentUiWidth()}`;
+  await livePreview.exclusive(async () => {
+    try {
+      const payload = await requestEditorContent(false, true);
+      await applyEditorContent(payload);
+      livePreview.shown(payload);
+    } catch {
+      // Fall back to existing state if editor has no selection yet
+    }
+    loadPreviewFrame();
+  });
 }
 
 async function setViewMode(mode: ViewMode) {
@@ -487,11 +524,15 @@ async function guardUnsaved(): Promise<boolean> {
   return false;
 }
 
-async function doSave(forceSaveAs = false): Promise<boolean> {
+function doSave(forceSaveAs = false): Promise<boolean> {
+  return livePreview.exclusive(() => saveDocument(forceSaveAs));
+}
+
+async function saveDocument(forceSaveAs: boolean): Promise<boolean> {
   if (!currentDoc) return false;
   try {
     setStatus('Saving…');
-    const payload = await requestEditorContent(true);
+    const payload = await requestEditorContent(true, true);
     const t0 = performance.now();
     let saved: DocumentSummary | null;
     if (forceSaveAs || !currentDoc.sourcePath) {
@@ -813,7 +854,7 @@ async function runExportFromDialog() {
           ? 'Exporting Standalone HTML (ZIP)…'
           : 'Exporting Standalone HTML…'
     );
-    const payload = await requestEditorContent(true);
+    const payload = await requestEditorContent(true, true);
     const title =
       (payload.metadata as { title?: string } | null)?.title || currentDoc.title || 'h5p-export';
     const t0 = performance.now();
@@ -879,8 +920,10 @@ async function init() {
     appSettings.editorLanguage = lang;
     void invoke('update_settings', { patch: { editorLanguage: lang } });
     if (currentDoc) {
-      setStatus(`Editor language set to ${lang}`, 'ok');
-      loadSessionFrames(currentDoc);
+      reloadSessionFrames().then(
+        () => setStatus(`Editor language set to ${lang}`, 'ok'),
+        () => setStatus('The editor uses the new language after the document is opened again', 'err')
+      );
     }
   });
 
@@ -981,7 +1024,7 @@ async function init() {
   $exportForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
     $exportDialog.close();
-    void runExportFromDialog();
+    void livePreview.exclusive(runExportFromDialog);
   });
   document
     .getElementById('btn-refresh-preview')
@@ -1156,6 +1199,10 @@ async function init() {
       });
   }, 3000);
 
+  window.setInterval(() => {
+    if (viewMode === 'split' && currentDoc) void livePreview.tick();
+  }, LIVE_PREVIEW_INTERVAL_MS);
+
   let autosaveInFlight = false;
   window.setInterval(() => {
     if (autosaveInFlight || !currentDoc) return;
@@ -1164,7 +1211,7 @@ async function init() {
       .then(async (dirty) => {
         if (!dirty || !currentDoc) return;
         try {
-          const payload = await requestEditorContent(false);
+          const payload = await requestEditorContent(false, false);
           await invoke<DocumentSummary>('apply_preview_state', { payload });
         } catch {
           // No content type selected yet or transient editor state

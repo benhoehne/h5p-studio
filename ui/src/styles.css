@@ -242,6 +242,7 @@ h4 {
 }
 
 .workspace {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -286,8 +287,11 @@ h4 {
   display: none;
 }
 
+/* Not `display: none`: WebKit would leave a scrolled editor blank when it is shown again. */
 .workspace.mode-preview .pane-editor {
-  display: none;
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
 }
 .workspace.mode-preview .pane-preview {
   flex: 1;
