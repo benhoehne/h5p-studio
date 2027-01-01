@@ -1,5 +1,5 @@
-//! Libraries that ship with the app (`<assets>/bundled-libraries`): the lowest layer of the library
-//! store. H5P.MathDisplay is there, because no content type depends on it and the H5P Hub does not
+//! Libraries that ship with the app (`<assets>/bundled-libraries`), used unless the same or a newer
+//! patch is installed. H5P.MathDisplay is there, because no content type depends on it and the H5P Hub does not
 //! offer it: without it, formulas stay plain LaTeX after a fresh installation.
 
 use axum::body::{to_bytes, Body};
@@ -192,34 +192,65 @@ async fn bundled_math_display_reaches_player_and_editor() {
 
 /// A development checkout has `libraries` and `libraries-v128` next to the bundled libraries.
 #[test]
-fn every_other_layer_wins_over_the_bundled_one() {
-    for (layer, patch) in [("libraries", 5), ("libraries-v128", 6), ("../user", 7)] {
-        let install = Install::new();
-        let (assets, user) = (install.assets(), install.user());
-        fs::create_dir_all(assets.join("libraries")).unwrap();
-        fs::create_dir_all(assets.join("libraries-v128")).unwrap();
-        let install = install
-            .with_content_types(&user)
-            .with_math(&assets.join("bundled-libraries"), 50);
-        let package = install.package(None);
-        assert_eq!(math_patch(&install.workspace(), &package), 50, "{layer}");
-
-        let install = install.with_math(&assets.join(layer), patch);
-        assert_eq!(math_patch(&install.workspace(), &package), patch, "{layer}");
+fn the_newer_patch_of_installed_and_bundled_library_is_used() {
+    for layer in ["libraries", "libraries-v128", "../user"] {
+        for (installed, used) in [(5, 50), (49, 50), (51, 51)] {
+            let install = Install::new();
+            let (assets, user) = (install.assets(), install.user());
+            fs::create_dir_all(assets.join("libraries")).unwrap();
+            fs::create_dir_all(assets.join("libraries-v128")).unwrap();
+            let install = install
+                .with_content_types(&user)
+                .with_math(&assets.join("bundled-libraries"), 50)
+                .with_math(&assets.join(layer), installed);
+            let package = install.package(None);
+            let ws = install.workspace();
+            assert_eq!(math_patch(&ws, &package), used, "{layer} {installed}");
+        }
     }
 }
 
 #[test]
-fn removing_the_users_copy_brings_the_bundled_one_back() {
+fn an_older_copy_of_the_user_stays_on_the_disk_unchanged() {
     let install = Install::new();
     let (user, bundled) = (install.user(), install.assets().join("bundled-libraries"));
     let install = install
         .with_content_types(&user)
         .with_math(&bundled, 50)
         .with_math(&user, 5);
+    let file = user.join(MATH).join("library.json");
+    let before = fs::read(&file).unwrap();
+    let ws = install.workspace();
+    for set in [LibrarySet::V128, LibrarySet::Classic] {
+        let view = ws.libraries().prepared_view(set);
+        let math = view.values().find(|l| l.dir.ends_with(MATH)).unwrap();
+        assert_eq!(math.meta.patch_version, 50, "{set:?}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn of_two_equal_patches_the_users_copy_is_used() {
+    let install = Install::new();
+    let (user, bundled) = (install.user(), install.assets().join("bundled-libraries"));
+    let install = install.with_math(&bundled, 50).with_math(&user, 50);
+    let listed = install.workspace().list_installed_libraries();
+    assert!(listed
+        .iter()
+        .any(|l| l.folder_name == MATH && l.is_user_installed));
+}
+
+#[test]
+fn removing_the_users_newer_copy_brings_the_bundled_one_back() {
+    let install = Install::new();
+    let (user, bundled) = (install.user(), install.assets().join("bundled-libraries"));
+    let install = install
+        .with_content_types(&user)
+        .with_math(&bundled, 50)
+        .with_math(&user, 51);
     let ws = install.workspace();
     let package = install.package(None);
-    assert_eq!(math_patch(&ws, &package), 5);
+    assert_eq!(math_patch(&ws, &package), 51);
     ws.delete_user_library(MATH).unwrap();
     assert_eq!(math_patch(&ws, &package), 50);
 }

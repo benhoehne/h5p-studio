@@ -34,13 +34,17 @@ pub struct LibraryStore {
 
 impl LibraryStore {
     pub fn scan(paths: &H5pAssetPaths) -> Result<Self> {
-        // The bundled libraries are the lowest layer: whatever is installed wins over them.
-        let mut classic = HashMap::new();
-        for dir in [&paths.bundled_libraries_dir(), &paths.classic_libraries_dir] {
-            if dir.is_dir() {
-                classic.extend(scan_dir(dir)?);
-            }
-        }
+        let bundled_dir = paths.bundled_libraries_dir();
+        let bundled = if bundled_dir.is_dir() {
+            scan_dir(&bundled_dir)?
+        } else {
+            HashMap::new()
+        };
+        let classic = if paths.classic_libraries_dir.is_dir() {
+            scan_dir(&paths.classic_libraries_dir)?
+        } else {
+            HashMap::new()
+        };
         let v128_overlay = match &paths.v128_libraries_dir {
             Some(dir) if dir.is_dir() => scan_dir(dir)?,
             _ => HashMap::new(),
@@ -63,6 +67,9 @@ impl LibraryStore {
         for (k, v) in user_overlay {
             v128_map.insert(k, v);
         }
+
+        add_newer(&mut classic_map, &bundled);
+        add_newer(&mut v128_map, &bundled);
 
         Ok(Self {
             classic_view: Arc::new(classic_map),
@@ -88,8 +95,9 @@ impl LibraryStore {
     }
 
     /// Builds (or shares) a session's library view: the prepared installed view
-    /// (`user > v128 > classic > bundled`) plus the libraries embedded in the document. Where both have the
-    /// same major.minor, the installed one is used unless the embedded patch is strictly newer,
+    /// (`user > v128 > classic`, and a bundled library if it is missing there or older) plus the
+    /// libraries embedded in the document. Where both have the same major.minor, the installed one
+    /// is used unless the embedded patch is strictly newer,
     /// so opening and saving a file never puts an older patch into it. The view belongs to the
     /// session; nothing is installed.
     pub fn merged_view(
@@ -102,14 +110,7 @@ impl LibraryStore {
             return prepared;
         };
         let mut out = HashMap::clone(&prepared);
-        for (k, v) in local {
-            let installed_wins = prepared
-                .get(k)
-                .is_some_and(|inst| inst.meta.patch_version >= v.meta.patch_version);
-            if !installed_wins {
-                out.insert(k.clone(), v.clone());
-            }
-        }
+        add_newer(&mut out, local);
         Arc::new(out)
     }
 
@@ -201,6 +202,21 @@ impl LibraryStore {
         let mut missing: Vec<LibraryId> = missing_set.into_iter().collect();
         missing.sort();
         (ordered, missing)
+    }
+}
+
+/// Adds the libraries of `other` that are missing in `view` or have a newer patch than there.
+fn add_newer(
+    view: &mut HashMap<LibraryId, InstalledLibrary>,
+    other: &HashMap<LibraryId, InstalledLibrary>,
+) {
+    for (id, library) in other {
+        let is_newer = view
+            .get(id)
+            .is_none_or(|present| library.meta.patch_version > present.meta.patch_version);
+        if is_newer {
+            view.insert(id.clone(), library.clone());
+        }
     }
 }
 

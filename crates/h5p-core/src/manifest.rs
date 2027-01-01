@@ -43,8 +43,8 @@ pub struct H5pAssetPaths {
 }
 
 impl H5pAssetPaths {
-    /// Libraries that ship with the app: the lowest layer of the library store, in every library
-    /// set. The folder lies next to `classic_libraries_dir` (`<root>/bundled-libraries`, see
+    /// Libraries that ship with the app. They are part of every library set, unless the same or a
+    /// newer patch is installed. The folder lies next to `classic_libraries_dir` (`<root>/bundled-libraries`, see
     /// `scripts/fetch-mathdisplay.sh`) and may be missing.
     pub fn bundled_libraries_dir(&self) -> PathBuf {
         self.classic_libraries_dir
