@@ -110,7 +110,7 @@ async fn closed_session_leaves_no_folder_and_corrupt_or_clean_orphans_are_pruned
     // Create a clean (dirty: false) orphan and a folder with no session.json
     let clean_doc = ws.create_new(LibrarySet::V128).unwrap();
     let clean_dir = ws_root.join(&clean_doc.session_id);
-    let orphan_no_meta = ws_root.join("orphan-without-meta");
+    let orphan_no_meta = ws_root.join("6f1c1f3e-9a0b-4d8e-8a57-3f1f4f0d2b10");
     fs::create_dir_all(&orphan_no_meta).unwrap();
     drop(ws);
 
@@ -123,4 +123,29 @@ async fn closed_session_leaves_no_folder_and_corrupt_or_clean_orphans_are_pruned
         !orphan_no_meta.exists(),
         "folder without session.json should be pruned"
     );
+}
+
+#[test]
+fn the_clean_up_leaves_folders_it_did_not_create() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_root = tmp.path().join("workspaces");
+    let (assets, manifest) = test_assets();
+    let ws = WorkspaceManager::with_workspaces_root(assets, manifest, ws_root.clone()).unwrap();
+
+    // Session folders are named by a lowercase, hyphenated UUID; these are not.
+    let others = [
+        "Holiday pictures",
+        "6f1c1f3e9a0b4d8e8a573f1f4f0d2b10",
+        "6F1C1F3E-9A0B-4D8E-8A57-3F1F4F0D2B10",
+        "{6f1c1f3e-9a0b-4d8e-8a57-3f1f4f0d2b10}",
+    ];
+    for name in others {
+        fs::create_dir_all(ws_root.join(name)).unwrap();
+        fs::write(ws_root.join(name).join("keep.txt"), name).unwrap();
+    }
+
+    assert!(ws.scan_and_prune_recoverable().unwrap().is_empty());
+    for name in others {
+        assert!(ws_root.join(name).join("keep.txt").is_file(), "{name}");
+    }
 }
