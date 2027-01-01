@@ -42,6 +42,11 @@
     } catch (_) {}
     window.parent.postMessage({ type: 'h5p-editor-ready' }, '*');
     try {
+      trackFieldParams(innerWin.H5PEditor);
+    } catch (e) {
+      console.warn('Open fields will be missing in recovery copies:', e);
+    }
+    try {
       const reportInnerError = function (msg, url, line) {
         if (typeof window.__h5pReportClientError === 'function') {
           window.__h5pReportClientError(msg, url, line);
@@ -107,6 +112,99 @@
           ['checkbox', 'radio', 'file', 'button', 'submit'].indexOf(el.type) === -1));
     if (isText) {
       el.dispatchEvent(new innerWin.Event('change', { bubbles: true }));
+    }
+  }
+
+  // A widget can write its parameter but not read it back. Remember what was written last, so a
+  // value put in for a moment can be taken out again. The forms are built after this runs.
+  function trackFieldParams(ns) {
+    ['Text', 'Textarea', 'Number', 'Html'].forEach(function (kind) {
+      const proto = ns && ns[kind] && ns[kind].prototype;
+      if (!proto) return;
+      const appendTo = proto.appendTo;
+      proto.appendTo = function () {
+        const field = this;
+        const write = field.setValue;
+        field.h5pStudio = { kind: kind, param: field.value, write: write };
+        field.setValue = function (semantics, value) {
+          field.h5pStudio.param = value;
+          return write.apply(this, arguments);
+        };
+        const result = appendTo.apply(this, arguments);
+        if (field.$input && field.$input[0]) {
+          field.$input[0].h5pStudioField = field;
+        }
+        return result;
+      };
+    });
+  }
+
+  // The parameter a field would have if it were left now, as `{ value }`, or null when the editor
+  // would not take the text over. Runs the widget's own validation on a stand-in with
+  // detached elements, so nothing shows, moves or changes in the form.
+  function pendingParam(innerWin, field, element) {
+    const ns = innerWin.H5PEditor;
+    const detached = function (tag) {
+      return ns.$(innerWin.document.createElement(tag));
+    };
+    const kind = field.h5pStudio.kind;
+    const stand = Object.create(field);
+    let written = null;
+    stand.$errors = detached('div');
+    stand.setValue = function (semantics, value) {
+      written = { value: value };
+    };
+    if (kind === 'Html') {
+      stand.$input = detached('div');
+      stand.validate();
+      return written;
+    }
+    stand.$input = detached(element.tagName.toLowerCase());
+    stand.$input.val(element.value);
+    const value = stand.validate();
+    if (value === false) return null;
+    if (kind === 'Number') return { value: value };
+    if (kind === 'Text' && value === '') return { value: undefined };
+    return { value: ns.htmlspecialchars(value) };
+  }
+
+  // The fields whose text the editor has not taken over yet: the rich text editor that is open and
+  // the input the cursor is in.
+  function openFields(innerWin) {
+    const open = [];
+    const html = innerWin.H5PEditor && innerWin.H5PEditor.Html;
+    const rich = html && html.current;
+    if (rich && rich.ckeditor && rich.h5pStudio) {
+      open.push({ field: rich, element: null });
+    }
+    const el = innerWin.document.activeElement;
+    const field = el && el.h5pStudioField;
+    if (field && field.h5pStudio.kind !== 'Html') {
+      open.push({ field: field, element: el });
+    }
+    return open;
+  }
+
+  // Calls `read` with the open fields' text in the parameters and takes it out again.
+  function readWithOpenFields(read) {
+    const innerWin = editor.iframeWindow;
+    const taken = [];
+    try {
+      (innerWin ? openFields(innerWin) : []).forEach(function (open) {
+        try {
+          const pending = pendingParam(innerWin, open.field, open.element);
+          if (!pending) return;
+          open.field.h5pStudio.write(open.field.field, pending.value);
+          taken.push(open.field);
+        } catch (e) {
+          console.warn('Could not read an open field:', e);
+        }
+      });
+      read();
+    } finally {
+      taken.reverse().forEach(function (field) {
+        field.h5pStudio.write(field.field, field.h5pStudio.param);
+      });
     }
   }
 
@@ -234,12 +332,13 @@
           }
         );
       } else {
-        try {
+        const answer = function () {
           const selector = editor.selector;
           const lib = selector ? selector.getCurrentLibrary() : editor.getLibrary();
           const form = selector ? selector.form : undefined;
           const params = form ? form.params : undefined;
           const metadata = form ? form.metadata : undefined;
+          // The message is copied when it is posted.
           window.parent.postMessage(
             {
               type: 'h5p-content-response',
@@ -252,6 +351,13 @@
             },
             '*'
           );
+        };
+        try {
+          if (msg.includeOpen) {
+            readWithOpenFields(answer);
+          } else {
+            answer();
+          }
         } catch (e) {
           window.parent.postMessage(
             { type: 'h5p-content-response', requestId, ok: false, error: String(e) },
