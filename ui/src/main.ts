@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LivePreview } from './live-preview';
+import { recoveredStatus, startStatus } from './status';
 
 type LibrarySet = 'v128' | 'classic';
 type ViewMode = 'edit' | 'preview' | 'split';
@@ -243,6 +244,7 @@ function appendXapiEvent(timestamp: number, statement: unknown) {
 
 function setStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
   $statusMsg.textContent = msg;
+  $statusMsg.title = msg;
   $statusMsg.className = `status-msg ${kind}`.trim();
 }
 
@@ -1122,6 +1124,10 @@ async function init() {
     }
   });
 
+  await currentWin.listen<string>('open-failed', (event) => {
+    setStatus(event.payload, 'err');
+  });
+
   await currentWin.listen('close-requested', async () => {
     try {
       if (await guardUnsaved()) {
@@ -1158,7 +1164,8 @@ async function init() {
       btn.classList.toggle('active', btn.dataset.mode === viewMode);
     });
   }
-  setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
+  const start = startStatus(boot.openError, performance.now() - t0);
+  setStatus(start.msg, start.kind);
   loadSessionFrames(boot.document);
 
   if (currentWin.label === 'main' && appSettings.autoCheckUpdates) {
@@ -1178,7 +1185,8 @@ async function init() {
       if (shouldRecover) {
         const reused = await invoke<DocumentSummary | null>('recover_document', { id: item.id });
         if (reused) {
-          setStatus(`Recovered "${reused.title}"`, 'ok');
+          const status = recoveredStatus(reused.title, boot.openError);
+          setStatus(status.msg, status.kind);
           loadSessionFrames(reused);
         }
       } else {
