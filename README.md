@@ -40,6 +40,7 @@ Prebuilt installers are published on the [GitHub Releases](https://github.com/be
 
 Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** without pre-bundling third-party content type libraries:
 
+- **Formulas:** The one exception is the add-on `H5P.MathDisplay` 1.0.50 (with MathJax 4), which typesets LaTeX such as `\(x^2\)`. No content type depends on it and the Hub does not offer it, so it ships with the app. A version you install yourself is used instead.
 - **First launch (Official H5P Hub):** H5P Studio connects automatically to `https://api.h5p.org/v1` and loads the catalog of officially published H5P content types. Clicking **Get** or **Update** installs the content type and its dependencies into your local library store (`<app data>/libraries`), where they remain available offline.
 - **Custom Hub ([Catharsis](https://github.com/otacke/catharsis)):** Open **Settings → Libraries** (`Cmd/Ctrl+,`), switch **Content Type Hub** to **Custom Hub (Catharsis)**, enter your Catharsis server URL (e.g. `https://catharsis.example.org`), and click **Sync Hub**. H5P Studio supports Catharsis's `POST /sites`, `POST /content-types` (with site UUID), and `GET /content-types/:machineName` (including `referToOrigin` redirects).
 - **Offline / Local `.h5p` packages:** Switch **Content Type Hub** to **Offline (local only)** at any time, or add/update libraries directly from `.h5p` files in **Settings → Libraries** (or automatically when opening `.h5p` files containing new/updated libraries).
@@ -48,7 +49,7 @@ Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** wi
 
 - **`crates/h5p-core`** — OS-agnostic Rust engine:
   - Declarative H5P Core 1.28 / Editor 1.28 asset manifest (`assets/h5p/core-1.28.toml`)
-  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + the libraries inside the opened package, used for that document when missing or a newer patch) with multi-version resolution (`machineName-major.minor`)
+  - Layered library store (`bundled-libraries` shipped with the app + optional local `libraries` and `libraries-v128` + writable `<app data>/libraries` user overlay + the libraries inside the opened package, used for that document when missing or a newer patch) with multi-version resolution (`machineName-major.minor`)
   - Built-in H5P Content Type Hub & Catharsis HTTP client (`hub.rs`, pure-Rust `rustls`)
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support
@@ -80,6 +81,10 @@ The bundled H5P Core 1.28 runtime and editor are gitignored (`assets/h5p/{core,e
 # (SHA-1 checked) so formulas of legacy H5P.MathDisplay versions render offline instead of loading MathJax
 # from cdnjs. (Minimum to just compile without it: mkdir -p assets/h5p/mathjax)
 ./scripts/fetch-mathjax.sh
+
+# Required for building the desktop app (Tauri bundles assets/h5p/bundled-libraries/): build H5P.MathDisplay 1.0.50
+# from its pinned source (needs npm). (Minimum to just compile without it: mkdir -p assets/h5p/bundled-libraries)
+./scripts/fetch-mathdisplay.sh
 
 # Optional: pre-download all official H5P Hub content types locally (not bundled in releases)
 ./scripts/fetch-official-libraries.sh
