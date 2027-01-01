@@ -300,6 +300,8 @@
     }
     if (msg.type === 'h5p-request-content') {
       const requestId = msg.requestId;
+      // H5P tidies the form up while it checks it. Both states let the app tell that from an edit.
+      const before = msg.strict ? captureSnapshot().snapshot : undefined;
       if (msg.commit) {
         try {
           commitActiveField();
@@ -320,13 +322,22 @@
                 mainLibrary: content.library,
                 params: parsed.params,
                 metadata: parsed.metadata,
+                before,
+                after: captureSnapshot().snapshot,
               },
               '*'
             );
           },
           function (err) {
             window.parent.postMessage(
-              { type: 'h5p-content-response', requestId, ok: false, error: String(err) },
+              {
+                type: 'h5p-content-response',
+                requestId,
+                ok: false,
+                error: String(err),
+                before,
+                after: captureSnapshot().snapshot,
+              },
               '*'
             );
           }

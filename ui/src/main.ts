@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { baselineAfterReading } from './baseline';
 import { LivePreview } from './live-preview';
 import { syncPreview } from './preview-sync';
 import { recoveredStatus, startStatus } from './status';
@@ -429,6 +430,16 @@ async function isDirty(): Promise<boolean> {
   }
 }
 
+/** The app counts a session as changed once it got content. Corrects that if nothing was edited. */
+async function reportDirtyState() {
+  const doc = currentDoc;
+  const dirty = await isDirty();
+  if (!doc || doc !== currentDoc) return;
+  doc.dirty = dirty;
+  await invoke('set_dirty', { dirty });
+  void updateChrome();
+}
+
 /**
  * `commit` also takes over the text of the field the cursor is in. For actions of the user only: in
  * the background it would interfere with typing. `includeOpen` puts that text into the answer alone
@@ -605,6 +616,7 @@ window.addEventListener('message', (ev) => {
     const waiter = pendingRequests.get(msg.requestId);
     if (!waiter) return;
     pendingRequests.delete(msg.requestId);
+    baselineSnapshot = baselineAfterReading(baselineSnapshot, msg);
     if (msg.ok) {
       waiter.resolve({
         mainLibrary: msg.mainLibrary,
@@ -882,6 +894,8 @@ async function runExportFromDialog() {
     }
   } catch (err) {
     setStatus(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
+  } finally {
+    await reportDirtyState().catch(() => undefined);
   }
 }
 
