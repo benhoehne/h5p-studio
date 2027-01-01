@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 pub mod compat;
+pub mod content_check;
 pub mod defaults;
 pub mod error;
 pub mod hub;
@@ -12,6 +13,7 @@ pub mod server;
 pub mod session;
 pub mod types;
 
+pub use content_check::{check_content, ContentProblem, ContentProblemKind};
 pub use error::{H5pError, Result};
 pub use hub::{normalize_hub_base_url, HubConfig, HubContentType, OFFICIAL_HUB_URL};
 pub use libraries::LibraryStore;
