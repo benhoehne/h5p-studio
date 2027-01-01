@@ -172,6 +172,10 @@ pub struct BootstrapResponse {
     pub server_url: String,
     pub document: DocumentSummary,
     pub settings: AppSettings,
+    /// The address behind "Official H5P Hub" in the settings.
+    pub official_hub_url: &'static str,
+    /// Why the file the window was started with could not be opened; the document is then a new one.
+    pub open_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -277,6 +281,8 @@ pub async fn bootstrap_app(
         server_url: state.server.base_url.clone(),
         document: doc,
         settings,
+        official_hub_url: h5p_core::OFFICIAL_HUB_URL,
+        open_error: None,
     })
 }
 

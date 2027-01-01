@@ -18,7 +18,8 @@ interface DocumentSummary {
 
 type LibraryImportPolicy = 'ask' | 'auto' | 'never';
 
-const OFFICIAL_HUB_URL = 'https://api.h5p.org/v1';
+/** Set from the app at start (`OFFICIAL_HUB_URL` in h5p-core). */
+let officialHubUrl = '';
 
 interface AppSettings {
   librarySet: LibrarySet;
@@ -58,7 +59,7 @@ let appSettings: AppSettings = {
   editorWidth: '1240px',
   editorLanguage: 'auto',
   libraryImportPolicy: 'ask',
-  hubUrl: OFFICIAL_HUB_URL,
+  hubUrl: '',
   autoCheckUpdates: true,
   splitRatio: 0.5,
 };
@@ -68,6 +69,8 @@ interface BootstrapResponse {
   serverUrl: string;
   document: DocumentSummary;
   settings: AppSettings;
+  officialHubUrl: string;
+  openError: string | null;
 }
 
 interface SavePayload {
@@ -762,11 +765,11 @@ function syncHubControlsFromSettings() {
     $hubCustomRow.hidden = true;
     $btnHubSync.disabled = true;
     setHubStatus('Offline — local libraries only');
-  } else if (url === OFFICIAL_HUB_URL) {
+  } else if (url === officialHubUrl) {
     $setHubMode.value = 'official';
     $hubCustomRow.hidden = true;
     $btnHubSync.disabled = false;
-    setHubStatus(`Using ${OFFICIAL_HUB_URL}`);
+    setHubStatus(`Using ${officialHubUrl}`);
   } else {
     $setHubMode.value = 'custom';
     $setHubUrl.value = url;
@@ -969,7 +972,7 @@ async function init() {
       void saveAndSyncHubUrl('');
     } else if (mode === 'official') {
       $hubCustomRow.hidden = true;
-      void saveAndSyncHubUrl(OFFICIAL_HUB_URL);
+      void saveAndSyncHubUrl(officialHubUrl);
     } else {
       $hubCustomRow.hidden = false;
       $btnHubSync.disabled = false;
@@ -981,7 +984,7 @@ async function init() {
   $btnHubSync.addEventListener('click', () => {
     const mode = $setHubMode.value;
     if (mode === 'official') {
-      void saveAndSyncHubUrl(OFFICIAL_HUB_URL);
+      void saveAndSyncHubUrl(officialHubUrl);
     } else if (mode === 'custom') {
       const customUrl = $setHubUrl.value.trim();
       if (!customUrl) {
@@ -1134,6 +1137,7 @@ async function init() {
   const t0 = performance.now();
   const boot = await invoke<BootstrapResponse>('bootstrap_app');
   serverUrl = boot.serverUrl;
+  officialHubUrl = boot.officialHubUrl;
   if (boot.settings) {
     appSettings = {
       librarySet: boot.settings.librarySet || 'v128',
@@ -1141,7 +1145,7 @@ async function init() {
       editorWidth: boot.settings.editorWidth || '1240px',
       editorLanguage: boot.settings.editorLanguage || 'auto',
       libraryImportPolicy: (boot.settings.libraryImportPolicy as LibraryImportPolicy) || 'ask',
-      hubUrl: typeof boot.settings.hubUrl === 'string' ? boot.settings.hubUrl : OFFICIAL_HUB_URL,
+      hubUrl: typeof boot.settings.hubUrl === 'string' ? boot.settings.hubUrl : officialHubUrl,
       autoCheckUpdates: boot.settings.autoCheckUpdates !== false,
       splitRatio: boot.settings.splitRatio ?? 0.5,
     };
