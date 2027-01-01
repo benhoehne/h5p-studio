@@ -59,8 +59,9 @@ fi
 if [ "$FETCH" = 1 ]; then
   ./scripts/fetch-h5p-core.sh
   ./scripts/fetch-mathjax.sh
+  ./scripts/fetch-mathdisplay.sh
 fi
-for f in core/js/h5p.js editor/scripts/h5peditor.js mathjax/MathJax.js; do
+for f in core/js/h5p.js editor/scripts/h5peditor.js mathjax/MathJax.js bundled-libraries/H5P.MathDisplay-1.0/library.json; do
   [ -f "assets/h5p/$f" ] || die "missing assets/h5p/$f"
 done
 

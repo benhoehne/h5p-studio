@@ -24,7 +24,7 @@ const files = {
 };
 const DIR = './libraries/T.Lib-1.2';
 
-function page({ map = files, h5p = true, baseURI = 'https://host.test/a%20b/index.html?embed=true#x' } = {}) {
+function page({ map = files, h5p = true, extra = {}, baseURI = 'https://host.test/a%20b/index.html?embed=true#x' } = {}) {
   class Element {
     constructor() { this.attributes = {}; }
     setAttribute(name, value) {
@@ -56,7 +56,7 @@ function page({ map = files, h5p = true, baseURI = 'https://host.test/a%20b/inde
     HTMLScriptElement: element('src'), HTMLLinkElement: element('href'), HTMLAnchorElement: element('href'),
     Audio: class extends HTMLMediaElement { constructor(src) { super(); if (src !== undefined) this.attributes.src = src; } },
     fetch(...args) { box.fetched.push(args); return Promise.resolve('response'); },
-    document: { baseURI },
+    document: { baseURI }, ...extra,
   };
   if (map) box.h5pStudioLibraryFiles = map;
   if (h5p) {
@@ -221,6 +221,62 @@ assert.strictEqual(box.fetched[3].length, 0);
 const used = new box.Request(DIR + '/library.json');
 used.used = true;
 await assert.rejects(box.fetch(used), TypeError);
+"#,
+    );
+}
+
+/// MathJax writes the rules for its fonts while it runs: most of them one by one into a stylesheet
+/// that is open already, the first ones as the text of a new `style` element.
+#[test]
+fn font_rules_written_by_a_script_get_the_embedded_font() {
+    run_in_node(
+        r#"
+const FONT = 'data:font/woff2;base64,Rk9OVA==';
+const FOLDER = 'https://host.test/a%20b/libraries/T.Lib-1.2/fonts/';
+const rule = (address) => `@font-face { font-family: A; src: url("${address}") format("woff2"); }`;
+class CSSFontFaceRule { constructor(text) { this.cssText = text; } }
+class CSSStyleRule { constructor(text) { this.cssText = text; } }
+class CSSStyleSheet {
+  constructor(rules = []) { this.cssRules = []; rules.forEach((text, i) => this.insertRule(text, i)); }
+  insertRule(text, index = 0) {
+    this.cssRules.splice(index, 0, new (text.startsWith('@font-face') ? CSSFontFaceRule : CSSStyleRule)(text));
+    return index;
+  }
+  deleteRule(index) { this.cssRules.splice(index, 1); }
+}
+class HTMLStyleElement { constructor(...rules) { this.sheet = new CSSStyleSheet(rules); } }
+const observers = [];
+class MutationObserver {
+  constructor(callback) { this.callback = callback; }
+  observe(target, options) { this.target = target; this.options = options; observers.push(this); }
+}
+const extra = { CSSFontFaceRule, CSSStyleRule, CSSStyleSheet, HTMLStyleElement, MutationObserver };
+const style = new HTMLStyleElement('.a { color: red; }', rule(FOLDER + 'a.woff2'), rule(FOLDER + 'other.woff2'), '.b { }');
+const box = page({ map: { ...files, 'T.Lib-1.2/fonts/a.woff2': FONT }, extra });
+
+const sheet = new CSSStyleSheet();
+assert.strictEqual(sheet.insertRule(rule(FOLDER + 'a.woff2'), 0), 0);
+assert.strictEqual(sheet.cssRules[0].cssText, rule(FONT));
+sheet.insertRule(`@font-face { src: url(${DIR}/fonts/a.woff2) }`, 0);
+assert.strictEqual(sheet.cssRules[0].cssText, `@font-face { src: url("${FONT}") }`);
+sheet.insertRule(`.c { background: url('${DIR}/assets/pic.svg') }`, 0);
+assert.strictEqual(sheet.cssRules[0].cssText, `.c { background: url("${PIC}") }`);
+for (const text of ['.d { color: url_like; }', rule('https://other.test/a.woff2'), rule(FONT)]) {
+  sheet.insertRule(text);
+  assert.strictEqual(sheet.cssRules[0].cssText, text);
+}
+
+assert.strictEqual(observers.length, 1);
+assert.strictEqual(observers[0].target, box.document);
+assert.ok(observers[0].options.childList && observers[0].options.subtree);
+const plain = style.sheet.cssRules[0];
+observers[0].callback([{ addedNodes: [{}, style, { sheet: null }] }]);
+assert.deepStrictEqual(style.sheet.cssRules.map((r) => r.cssText),
+  ['.a { color: red; }', rule(FONT), rule(FOLDER + 'other.woff2'), '.b { }']);
+assert.strictEqual(style.sheet.cssRules[0], plain);
+
+page({ extra });
+assert.strictEqual(observers.length, 1, 'a page without embedded fonts is left alone');
 "#,
     );
 }

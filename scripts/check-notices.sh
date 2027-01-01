@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that app packages contain THIRD_PARTY_NOTICES.md and the license texts of H5P core and MathJax.
+# Checks that app packages contain THIRD_PARTY_NOTICES.md and the license texts of H5P core, MathJax and
+# H5P.MathDisplay.
 #   scripts/check-notices.sh <.app | .deb | .AppImage | -setup.exe>...
 # An .msi can't be checked: it lists files by internal names. It gets the same resources as the setup.exe.
 set -euo pipefail
@@ -19,7 +20,9 @@ for package in "$@"; do
     *.exe) list=$(7z l -slt "$package" | tr '\\' '/') ;;
     *) echo "unknown kind of package: $package" >&2; exit 2 ;;
   esac
-  for file in THIRD_PARTY_NOTICES.md assets/h5p/core/LICENSE.txt assets/h5p/mathjax/LICENSE; do
+  for file in THIRD_PARTY_NOTICES.md assets/h5p/core/LICENSE.txt assets/h5p/mathjax/LICENSE \
+    assets/h5p/bundled-libraries/H5P.MathDisplay-1.0/LICENSE.txt \
+    assets/h5p/bundled-libraries/H5P.MathDisplay-1.0/dist/mathjax.LICENSE.txt; do
     # Not `grep -q`: it ends early, and `pipefail` would report the broken pipe.
     printf '%s\n' "$list" | tr -d '\r' | grep "$file\$" >/dev/null || { echo "$package: $file is missing" >&2; exit 1; }
   done

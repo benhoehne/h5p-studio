@@ -2,6 +2,7 @@ mod archive;
 pub mod brand;
 pub mod bundle;
 pub mod css;
+mod formulas;
 mod inline;
 mod later_files;
 mod licenses;

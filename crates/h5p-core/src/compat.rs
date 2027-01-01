@@ -142,7 +142,7 @@ pub const HOTFIXES: &[Hotfix] = &[
         replace: "/* H5P Studio: formulas on the editor canvas pass clicks on to their element. */\n\
                   .h5peditor .h5p-dragnbar-element mjx-container {\n  pointer-events: none;\n}\n\n\
                   /* Display outline on label for h5p nil (DragNBar) */\n",
-        reason: "H5P.MathDisplay builds with MathJax 4 (1.0.40 tested), whose accessibility explorer \
+        reason: "H5P.MathDisplay builds with MathJax 4 (1.0.40 and 1.0.50 tested), whose accessibility explorer \
                  stops click and dblclick events at the formula. In the Drag and Drop, Course \
                  Presentation and Interactive Video editors (H5P.DragNBar elements), double-clicking \
                  a formula then no longer opened the element for editing. MathJax 2 output is not \

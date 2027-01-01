@@ -127,6 +127,45 @@
     }
   });
 
+  // MathJax writes the rules for its fonts while it runs. Only pages with such fonts need this.
+  if (Array.from(files.keys()).some(function (name) { return /\.(woff2?|ttf|otf)$/i.test(name); })) {
+    redirectFonts();
+  }
+
+  function redirectFonts() {
+    const redirectRule = function (rule) {
+      return String(rule).replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi, function (all, double, single, bare) {
+        const address = double || single || bare || '';
+        const own = resolve(address);
+        return own === address ? all : 'url("' + own + '")';
+      });
+    };
+    CSSStyleSheet.prototype.insertRule = new Proxy(CSSStyleSheet.prototype.insertRule, {
+      apply: function (target, self, args) {
+        if (args.length) {
+          args[0] = redirectRule(args[0]);
+        }
+        return Reflect.apply(target, self, args);
+      }
+    });
+    // Rules in the text of a new style element. Single rules are replaced: a new text would drop those that a script
+    // has added since.
+    new MutationObserver(function (mutations) {
+      mutations.forEach(function (mutation) {
+        mutation.addedNodes.forEach(function (node) {
+          const sheet = node instanceof HTMLStyleElement && node.sheet;
+          for (let i = 0; sheet && i < sheet.cssRules.length; i++) {
+            const text = sheet.cssRules[i] instanceof CSSFontFaceRule && sheet.cssRules[i].cssText;
+            if (text && redirectRule(text) !== text) {
+              sheet.deleteRule(i);
+              sheet.insertRule(text, i);
+            }
+          }
+        });
+      });
+    }).observe(document, { childList: true, subtree: true });
+  }
+
   XMLHttpRequest.prototype.open = redirectArgument(XMLHttpRequest.prototype.open, 1);
 
   window.fetch = new Proxy(window.fetch, {

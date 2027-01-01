@@ -3,6 +3,7 @@
 
 use crate::brand::brand_css;
 use crate::css::process_stylesheet;
+use crate::formulas;
 use crate::inline::{guard_script, guard_style, notice, script_json};
 use crate::later_files::later_files;
 use crate::licenses::LicenseTexts;
@@ -123,7 +124,7 @@ pub fn build_export_bundle(
     let content_key = format!("cid-{content_id}");
     // No `user`, no `saveFreq`, no statistics: core and the libraries then send and store nothing.
     // Core reads an address without protocol wrongly; the page script adds what depends on it.
-    let integration = json!({
+    let mut integration = json!({
         "url": ".",
         "ajax": {},
         "postUserStatistics": false,
@@ -137,6 +138,9 @@ pub fn build_export_bundle(
         "l10n": { "H5P": default_client_l10n(l10n_dir.as_deref(), language) },
         "contents": { content_key: content }
     });
+    if let Some(config) = formulas::library_config(&libraries) {
+        integration["libraryConfig"] = config;
+    }
 
     let mut head = Head::default();
     head.script(&format!("H5PIntegration = {};", script_json(&integration)?));

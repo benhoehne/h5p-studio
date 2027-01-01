@@ -98,7 +98,7 @@ Tests: unit tests in `compat.rs` against the shipped rules, `drag_and_drop_style
 | | |
 |---|---|
 | Target | library `H5P.DragNBar`, file `styles/drag-n-bar.css` (anchored on the comment `/* Display outline on label for h5p nil */`) |
-| Affected releases | H5P.MathDisplay builds that bundle MathJax 4 (1.0.40 tested; 1.0.50 is newer), together with any DragNBar-based editor: Drag and Drop, Course Presentation, Interactive Video |
+| Affected releases | H5P.MathDisplay builds that bundle MathJax 4 (1.0.40 and 1.0.50 tested), together with any DragNBar-based editor: Drag and Drop, Course Presentation, Interactive Video |
 | Upstream | [h5p-drag-n-bar](https://github.com/h5p/h5p-drag-n-bar), [h5p-math-display](https://github.com/h5p/h5p-math-display) |
 
 **Symptoms.** With a recent MathDisplay installed, double-clicking a typeset formula on the editor canvas does nothing. Double-clicking beside the formula opens the element as usual.
@@ -115,7 +115,7 @@ Tests: unit tests in `compat.rs` against the shipped rules, `drag_and_drop_style
 
 Formulas on the editor canvas then pass clicks to their element, so double-clicking, dragging and resizing work as for plain text. `.h5peditor` keeps the player untouched. The anchor comment gets a suffix, so the replacement does not contain the snippet.
 
-**Verification.** MathDisplay 1.0.40 (MathJax 4.0.0), WebKit: double-clicking the formula in the first Drag and Drop element opened the text field after the hotfix and not before. The same edit-and-save check passed in the Course Presentation editor (WebKit) and the Interactive Video editor (Chromium), with MathDisplay 1.0.5 and 1.0.40.
+**Verification.** MathDisplay 1.0.40 (MathJax 4.0.0), WebKit: double-clicking the formula in the first Drag and Drop element opened the text field after the hotfix and not before. The same edit-and-save check passed in the Course Presentation editor (WebKit) and the Interactive Video editor (Chromium), with MathDisplay 1.0.5 and 1.0.40. With the bundled 1.0.50 (MathJax 4.1.3), edit and save passed in the Drag and Drop editor (Playwright WebKit and Chromium).
 
 ### 5. H5P.Video: YouTube videos play sound but show no picture (issue #8)
 
