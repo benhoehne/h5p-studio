@@ -5,8 +5,8 @@ use crate::windows::{
     WindowDocInfo,
 };
 use h5p_core::{
-    DocumentSummary, InstallOutcome, InstallRequest, InstallSource, InstalledLibraryInfo,
-    LibrarySet, RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
+    DocumentSummary, InstallOutcome, InstallRequest, InstalledLibraryInfo, LibrarySet,
+    RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -937,10 +937,6 @@ pub async fn ask_install(app: AppHandle, request: InstallRequest) -> bool {
     let window = label
         .and_then(|label| app.get_webview_window(&label))
         .or_else(|| focused_window(&app));
-    let keep = match request.source {
-        InstallSource::Document(_) => "Keep in Document Only",
-        _ => "Don't Install",
-    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -949,7 +945,8 @@ pub async fn ask_install(app: AppHandle, request: InstallRequest) -> bool {
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Install".into(),
-            keep.into(),
+            // macOS binds the Escape key to a button with this title only.
+            "Cancel".into(),
         ));
     if let Some(window) = &window {
         dialog = dialog.parent(window);

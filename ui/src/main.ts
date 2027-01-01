@@ -274,6 +274,7 @@ async function checkSessionLibraryUpdates(sessionId: string) {
       await reloadSessionFrames();
     }
   } catch (err) {
+    if (currentDoc?.sessionId !== sessionId) return;
     setStatus(
       `Libraries of the document not installed: ${err instanceof Error ? err.message : String(err)}`,
       'err'

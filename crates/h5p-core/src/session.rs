@@ -10,7 +10,7 @@ use crate::types::{H5pJson, LibraryId, LibrarySet};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,6 +157,8 @@ pub struct WorkspaceManager {
     pub(crate) install_approver: RwLock<Option<InstallApprover>>,
     /// Held while the user is asked, so that questions come one after the other.
     pub(crate) install_question: AsyncMutex<()>,
+    /// Documents whose editor waits for an installation, one request each.
+    pub(crate) install_requests: Mutex<HashSet<String>>,
     /// Held while the folder of installed libraries is changed.
     pub(crate) install_lock: Mutex<()>,
     /// Content types whose package turned out to need a newer H5P core, with the message. The
@@ -186,6 +188,7 @@ impl WorkspaceManager {
             library_meta_cache: RwLock::new(HashMap::new()),
             install_approver: RwLock::new(None),
             install_question: AsyncMutex::new(()),
+            install_requests: Mutex::new(HashSet::new()),
             install_lock: Mutex::new(()),
             refused_types: RwLock::new(HashMap::new()),
         })
@@ -213,6 +216,7 @@ impl WorkspaceManager {
             library_meta_cache: RwLock::new(HashMap::new()),
             install_approver: RwLock::new(None),
             install_question: AsyncMutex::new(()),
+            install_requests: Mutex::new(HashSet::new()),
             install_lock: Mutex::new(()),
             refused_types: RwLock::new(HashMap::new()),
         })

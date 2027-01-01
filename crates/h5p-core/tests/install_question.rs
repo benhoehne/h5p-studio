@@ -131,7 +131,7 @@ async fn yes_installs_and_the_question_names_everything() {
         "1.0.2",
         "second.h5p",
         "MIT",
-        "Test.Helper title 1.0.7",
+        "Test.Helper title (Test.Helper) 1.0.7",
         "1.0.1",
     ] {
         assert!(text.contains(part), "`{part}` is missing in:\n{text}");
@@ -490,4 +490,224 @@ async fn a_type_refused_for_its_core_is_marked_until_the_catalog_is_loaded_again
     ws.refresh_hub_registry().await.unwrap();
     let fresh = listed(&ws, id, "Test.Type").await;
     assert_eq!(fresh["installable"]["state"], "unknown");
+}
+
+/// Patches of the installed libraries with this name, in any spelling.
+fn patches(ws: &WorkspaceManager, name: &str) -> Vec<(String, u32)> {
+    ws.list_installed_libraries()
+        .into_iter()
+        .map(|l| (l.machine_name, l.patch_version))
+        .filter(|(found, _)| found.eq_ignore_ascii_case(name))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_name_in_other_case_never_replaces_a_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 5)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    package(&file, &[library("test.type", 9)]);
+    // Refused where the file system takes both for the same folder, else installed side by side.
+    let _ = ws.install_libraries_from_file(None, &file).await;
+    assert!(patches(&ws, "Test.Type").contains(&("Test.Type".into(), 5)));
+}
+
+#[tokio::test]
+async fn a_machine_name_with_other_characters_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    let asked = answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test, Type", 1)]);
+    assert!(ws.install_libraries_from_file(None, &file).await.is_err());
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_library_deleted_during_the_question_is_asked_for_and_installed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Helper", 1)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+
+    let asked = Asked::default();
+    let (log, weak) = (Arc::clone(&asked), Arc::downgrade(&ws));
+    ws.set_install_approver(Arc::new(move |request| {
+        let mut log = log.lock().unwrap();
+        if log.is_empty() {
+            let ws = weak.upgrade().unwrap();
+            ws.delete_user_library("Test.Helper-1.0").unwrap();
+        }
+        log.push(request);
+        Box::pin(async { true })
+    }));
+    package(&file, &[library("Test.Type", 1), library("Test.Helper", 1)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    let counts: Vec<usize> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.libraries.len())
+        .collect();
+    assert_eq!(counts, [1, 2]);
+    assert!(tmp.path().join("user/Test.Type-1.0").is_dir());
+    assert!(tmp.path().join("user/Test.Helper-1.0").is_dir());
+}
+
+/// Answers yes as soon as the returned sender says so.
+fn answering_later(ws: &WorkspaceManager) -> (Asked, tokio::sync::watch::Sender<bool>) {
+    let (answer, wait) = tokio::sync::watch::channel(false);
+    let asked = Asked::default();
+    let log = Arc::clone(&asked);
+    ws.set_install_approver(Arc::new(move |request| {
+        log.lock().unwrap().push(request);
+        let mut wait = wait.clone();
+        Box::pin(async move { wait.wait_for(|yes| *yes).await.is_ok() })
+    }));
+    (asked, answer)
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("not reached: {what}");
+}
+
+#[tokio::test]
+async fn a_document_opened_during_another_question_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let old = tmp.path().join("old.h5p");
+    package(&old, &[library("Test.Type", 1)]);
+    ws.install_libraries_from_file(None, &old).await.unwrap();
+
+    let (asked, answer) = answering_later(&ws);
+    let other = tmp.path().join("other.h5p");
+    package(&other, &[library("Test.Other", 1)]);
+    let new = tmp.path().join("new.h5p");
+    package(&new, &[library("Test.Type", 2)]);
+    let first = Arc::clone(&ws);
+    let first = tokio::spawn(async move { first.install_libraries_from_file(None, &other).await });
+    until("first question", || asked.lock().unwrap().len() == 1).await;
+    let second = Arc::clone(&ws);
+    let second = tokio::spawn(async move { second.install_libraries_from_file(None, &new).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    ws.open_h5p(&old, LibrarySet::V128).unwrap();
+    answer.send(true).unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    let text = asked.lock().unwrap()[1].question();
+    assert!(text.contains("open document"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_given_up_leaves_one_question_whose_answer_counts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    let (asked, answer) = answering_later(&ws);
+    let doc = ws.create_new(LibrarySet::V128).unwrap();
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 1)]);
+    let server = h5p_core::start_server(Arc::clone(&ws)).await.unwrap();
+    let address = server.base_url.strip_prefix("http://").unwrap();
+    let (host, base) = address.split_once('/').unwrap();
+    let mut body =
+        b"--XX\r\nContent-Disposition: form-data; name=\"h5p\"; filename=\"up.h5p\"\r\n\r\n"
+            .to_vec();
+    body.extend(fs::read(&file).unwrap());
+    body.extend_from_slice(b"\r\n--XX--\r\n");
+    let head = format!(
+        "POST /{base}/h5p/ajax/{}?action=library-upload HTTP/1.1\r\nHost: {host}\r\n\
+         Content-Type: multipart/form-data; boundary=XX\r\nContent-Length: {}\r\n\r\n",
+        doc.session_id,
+        body.len()
+    );
+    let send = || async {
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        stream
+    };
+    let first = send().await;
+    until("question", || asked.lock().unwrap().len() == 1).await;
+    drop(first);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let mut second = send().await;
+    let mut reply = [0u8; 12];
+    second.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"HTTP/1.1 409");
+
+    answer.send(true).unwrap();
+    until("installation", || {
+        tmp.path().join("user/Test.Type-1.0").is_dir()
+    })
+    .await;
+    let uploads = ws.get_session(&doc.session_id).unwrap().read().tmp_dir();
+    until("clean-up", || tree(&uploads).is_empty()).await;
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_question_names_the_library_that_is_replaced_not_the_new_title() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    let asked = answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 5)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    let mut renamed = library("Test.Type", 6);
+    renamed["title"] = json!("Example texts");
+    package(&file, &[library("Test.Main", 1), renamed]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    let text = asked.lock().unwrap()[1].question();
+    assert!(
+        text.contains("Test.Type title (Test.Type) 1.0.5 → 1.0.6"),
+        "{text}"
+    );
+    assert!(!text.contains("Example texts"));
+}
+
+#[tokio::test]
+async fn a_document_with_nothing_new_is_not_checked_further() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    let asked = answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 1)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+
+    // The same library, its folder named after the machine name only.
+    let document = tmp.path().join("document.h5p");
+    let mut zip = ZipWriter::new(fs::File::create(&document).unwrap());
+    let h5p = json!({
+        "title": "x", "language": "en", "mainLibrary": "Test.Type", "embedTypes": ["iframe"],
+        "preloadedDependencies": [{ "machineName": "Test.Type", "majorVersion": 1, "minorVersion": 0 }]
+    });
+    for (name, body) in [
+        ("h5p.json", h5p.to_string()),
+        ("content/content.json", "{}".into()),
+        (
+            "Test.Type/library.json",
+            library("Test.Type", 1).to_string(),
+        ),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let doc = ws.open_h5p(&document, LibrarySet::V128).unwrap();
+    let outcome = ws.install_document_libraries(&doc.session_id, true).await;
+    assert!(matches!(outcome, Ok(InstallOutcome::Installed(ids)) if ids.is_empty()));
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }

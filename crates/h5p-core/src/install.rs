@@ -15,16 +15,16 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::Future;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-/// Longest list of libraries spelled out in the question.
-const MAX_NAMED_LIBRARIES: usize = 40;
+/// Limits for each list in the question: it must fit on the screen, whatever a package contains.
 const MAX_LINES: usize = 8;
+const MAX_LIST_CHARS: usize = 600;
 const MAX_NAME_CHARS: usize = 60;
 /// Lists what an installation moves, so that an interrupted one can be undone at the next start.
 const JOURNAL: &str = ".install.json";
@@ -45,6 +45,7 @@ pub enum InstallSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedLibrary {
     pub machine_name: String,
+    /// For a library that gives way, the title of the installed one.
     pub title: String,
     pub major_version: u32,
     pub minor_version: u32,
@@ -66,6 +67,19 @@ impl PlannedLibrary {
             "{}.{}.{}",
             self.major_version, self.minor_version, self.patch_version
         )
+    }
+
+    /// Old and new version if another library gives way, else the version.
+    fn change(&self) -> String {
+        match self.replaces_patch {
+            Some(patch) => format!(
+                "{}.{}.{patch} → {}",
+                self.major_version,
+                self.minor_version,
+                self.version()
+            ),
+            None => self.version(),
+        }
     }
 }
 
@@ -113,23 +127,43 @@ fn license_or_unknown(license: Option<&str>) -> String {
     }
 }
 
-/// One line per name; a long list runs on so that the question fits on the screen.
-fn bullet_list(names: &[String]) -> String {
-    if names.len() > MAX_LINES {
-        let mut text = names[..names.len().min(MAX_NAMED_LIBRARIES)].join(", ");
-        if names.len() > MAX_NAMED_LIBRARIES {
-            text.push_str(&format!(
-                " … and {} more",
-                names.len() - MAX_NAMED_LIBRARIES
-            ));
-        }
-        return text;
+/// One line per entry. A long list runs on, with the short form of the entries, and ends early.
+fn bullet_list(entries: &[(String, String)]) -> String {
+    let chars = |text: &str| text.chars().count();
+    let total: usize = entries.iter().map(|(long, _)| chars(long)).sum();
+    if entries.len() <= MAX_LINES && total <= MAX_LIST_CHARS {
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|(long, _)| format!("• {long}"))
+            .collect();
+        return lines.join("\n");
     }
-    names
+    let mut text = String::new();
+    for (i, (_, short)) in entries.iter().enumerate() {
+        if i > 0 && chars(&text) + chars(short) > MAX_LIST_CHARS {
+            return format!("{text} … and {} more", entries.len() - i);
+        }
+        if i > 0 {
+            text.push_str(", ");
+        }
+        text.push_str(short);
+    }
+    text
+}
+
+/// The machine name is always there: a package can give a library any title.
+fn library_list(libraries: &[&PlannedLibrary]) -> String {
+    let entries: Vec<(String, String)> = libraries
         .iter()
-        .map(|name| format!("• {name}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|l| {
+            let name = plain_name(&l.machine_name);
+            (
+                format!("{} ({name}) {}", plain_name(&l.title), l.change()),
+                format!("{name} {}", l.change()),
+            )
+        })
+        .collect();
+    bullet_list(&entries)
 }
 
 impl InstallRequest {
@@ -157,32 +191,11 @@ impl InstallRequest {
             .libraries
             .iter()
             .partition(|l| l.replaces_patch.is_none());
-        if !added.is_empty() {
-            let names: Vec<String> = added
-                .iter()
-                .map(|l| format!("{} {}", plain_name(&l.title), l.version()))
-                .collect();
-            parts.push(format!("New ({}):\n{}", names.len(), bullet_list(&names)));
-        }
-        if !replaced.is_empty() {
-            let names: Vec<String> = replaced
-                .iter()
-                .map(|l| {
-                    format!(
-                        "{} {}.{}.{} → {}",
-                        plain_name(&l.title),
-                        l.major_version,
-                        l.minor_version,
-                        l.replaces_patch.unwrap_or_default(),
-                        l.version()
-                    )
-                })
-                .collect();
-            parts.push(format!(
-                "Replaced ({}):\n{}",
-                names.len(),
-                bullet_list(&names)
-            ));
+        for (heading, libraries) in [("New", &added), ("Replaced", &replaced)] {
+            if !libraries.is_empty() {
+                let list = library_list(libraries);
+                parts.push(format!("{heading} ({}):\n{list}", libraries.len()));
+            }
         }
 
         let mut licenses: BTreeMap<String, usize> = BTreeMap::new();
@@ -191,9 +204,10 @@ impl InstallRequest {
                 .entry(license_or_unknown(library.license.as_deref()))
                 .or_default() += 1;
         }
-        let licenses: Vec<String> = licenses
+        let licenses: Vec<(String, String)> = licenses
             .iter()
             .map(|(name, count)| format!("{name} ({count})"))
+            .map(|entry| (entry.clone(), entry))
             .collect();
         parts.push(format!(
             "Licenses of the libraries:\n{}",
@@ -205,19 +219,36 @@ impl InstallRequest {
             *used.entry(title).or_default() += 1;
         }
         if !used.is_empty() {
-            let names: Vec<String> = used
+            let names: Vec<(String, String)> = used
                 .iter()
                 .map(|(title, count)| {
                     let noun = if *count == 1 { "library" } else { "libraries" };
                     format!("“{}” ({count} {noun})", plain_name(title))
                 })
+                .map(|entry| (entry.clone(), entry))
                 .collect();
             parts.push(format!(
                 "Libraries used by an open document are replaced:\n{}",
                 bullet_list(&names)
             ));
         }
+        if matches!(self.source, InstallSource::Document(_)) {
+            parts.push("“Cancel” keeps them in the document only.".into());
+        }
         parts.join("\n\n")
+    }
+
+    /// Does a yes to this question also cover `now`, the plan at the time of the installation?
+    /// It may contain less, but nothing the user was not told.
+    fn covers(&self, now: &InstallRequest) -> bool {
+        now.libraries.iter().all(|library| {
+            self.libraries.iter().any(|told| {
+                told.id() == library.id()
+                    && told.patch_version == library.patch_version
+                    && told.replaces_patch == library.replaces_patch
+                    && told.used_by.len() >= library.used_by.len()
+            })
+        })
     }
 }
 
@@ -244,8 +275,13 @@ pub struct UploadedPackage {
 type LibraryFolder = (PathBuf, LibraryJson);
 
 /// Reads the library folders of an unpacked package. Fails if one of them is invalid or needs a
-/// newer H5P core than `core`, so that a package is taken as a whole or not at all.
-fn read_library_folders(embedded_libs_dir: &Path, core: (u32, u32)) -> Result<Vec<LibraryFolder>> {
+/// newer H5P core than `core`, so that a package is taken as a whole or not at all. Such a library
+/// is left out instead if `dispensable` says that it would not be installed anyway.
+fn read_library_folders(
+    embedded_libs_dir: &Path,
+    core: (u32, u32),
+    dispensable: &dyn Fn(&LibraryJson) -> bool,
+) -> Result<Vec<LibraryFolder>> {
     let mut folders = Vec::new();
     if !embedded_libs_dir.is_dir() {
         return Ok(folders);
@@ -262,22 +298,61 @@ fn read_library_folders(embedded_libs_dir: &Path, core: (u32, u32)) -> Result<Ve
             serde_json::from_str(&fs::read_to_string(&json_path)?).map_err(|e| {
                 H5pError::InvalidPackage(format!("Invalid library.json in `{folder_name}`: {e}"))
             })?;
-        let expected = meta.id().folder_name();
-        if folder_name != expected {
-            return Err(H5pError::InvalidPackage(format!(
-                "Library folder `{folder_name}` does not match library.json `{expected}`"
-            )));
-        }
-        if let Some(needed) = meta.core_api_needed().filter(|needed| *needed > core) {
-            return Err(H5pError::CoreTooNew {
-                library: plain_name(&meta.title),
-                message: core_too_new_message(needed, core),
-            });
+        if let Err(error) = check_library(&folder_name, &meta, core) {
+            if dispensable(&meta) {
+                continue;
+            }
+            return Err(error);
         }
         folders.push((dir, meta));
     }
     folders.sort_by(|a, b| a.1.id().cmp(&b.1.id()));
     Ok(folders)
+}
+
+fn check_library(folder_name: &str, meta: &LibraryJson, core: (u32, u32)) -> Result<()> {
+    // The rule of H5P for machine names.
+    let name = &meta.machine_name;
+    let is_valid = (1..=255).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b));
+    if !is_valid {
+        return Err(H5pError::InvalidPackage(format!(
+            "Invalid machine name in `{}`",
+            plain_name(folder_name)
+        )));
+    }
+    let expected = meta.id().folder_name();
+    if folder_name != expected {
+        return Err(H5pError::InvalidPackage(format!(
+            "Library folder `{}` does not match library.json `{expected}`",
+            plain_name(folder_name)
+        )));
+    }
+    match meta.core_api_needed().filter(|needed| *needed > core) {
+        Some(needed) => Err(H5pError::CoreTooNew {
+            library: plain_name(&meta.title),
+            message: core_too_new_message(needed, core),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Fails if `folder` is there under another spelling. File systems that ignore case take
+/// `Test.Type-1.0` and `test.type-1.0` for the same folder, and one library would replace the other.
+fn check_spelling(user_dir: &Path, folder: &str) -> Result<()> {
+    if !user_dir.join(folder).exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(user_dir)? {
+        if entry?.file_name() == folder {
+            return Ok(());
+        }
+    }
+    Err(H5pError::InvalidPackage(format!(
+        "`{folder}` is already installed with other upper and lower case letters"
+    )))
 }
 
 /// A move of the installation: `folder` gets a new library, the old one waits in `backup`.
@@ -287,8 +362,9 @@ struct Move {
     backup: Option<String>,
 }
 
+/// Goes on after an error, to restore as much as possible, and returns the first one.
 fn undo_moves(user_dir: &Path, moves: &[Move]) -> io::Result<()> {
-    for step in moves.iter().rev() {
+    let undo = |step: &Move| {
         let place = user_dir.join(&step.folder);
         match &step.backup {
             Some(backup) => {
@@ -304,7 +380,33 @@ fn undo_moves(user_dir: &Path, moves: &[Move]) -> io::Result<()> {
             None if place.exists() => fs::remove_dir_all(&place)?,
             None => {}
         }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for step in moves.iter().rev() {
+        result = result.and(undo(step));
     }
+    result
+}
+
+/// Undoes what an installation left that could not be completed or undone.
+fn finish_journal(user_dir: &Path) -> Result<()> {
+    let journal = user_dir.join(JOURNAL);
+    if journal.is_file() {
+        // An unreadable journal was not written completely: no library had been moved yet.
+        let moves: Vec<Move> = serde_json::from_slice(&fs::read(&journal)?).unwrap_or_default();
+        undo_moves(user_dir, &moves)?;
+        fs::remove_file(&journal)?;
+    }
+    Ok(())
+}
+
+/// Writes the journal to the disk before anything is moved.
+fn write_journal(journal: &Path, moves: &[Move]) -> Result<()> {
+    let content = serde_json::to_vec(moves)?;
+    let mut file = fs::File::create(journal)?;
+    file.write_all(&content)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -318,6 +420,8 @@ fn install_folders(
         return Ok(());
     }
     fs::create_dir_all(user_dir)?;
+    // Its backups may be the only copy of a library, and a new journal would forget them.
+    finish_journal(user_dir)?;
     // On the same volume as the target, so that the second step only has to rename.
     let staging = tempfile::Builder::new()
         .prefix(".install-")
@@ -325,6 +429,7 @@ fn install_folders(
     let mut moves = Vec::new();
     for (source, meta) in folders {
         let folder = meta.id().folder_name();
+        check_spelling(user_dir, &folder)?;
         copy_dir_recursive(source, &staging.path().join(&folder))?;
         let backup = user_dir
             .join(&folder)
@@ -334,8 +439,10 @@ fn install_folders(
     }
 
     let journal = user_dir.join(JOURNAL);
-    fs::write(&journal, serde_json::to_vec(&moves)?)?;
-    fs::File::open(&journal)?.sync_all()?;
+    if let Err(error) = write_journal(&journal, &moves) {
+        let _ = fs::remove_file(&journal);
+        return Err(error);
+    }
     let moved = moves.iter().try_for_each(|step| {
         let place = user_dir.join(&step.folder);
         if let Some(backup) = &step.backup {
@@ -343,13 +450,13 @@ fn install_folders(
         }
         rename(&staging.path().join(&step.folder), &place)
     });
-    if let Err(error) = moved {
-        // If this fails as well, the journal stays and the next start tries again.
+    // Without the journal the installation counts as complete.
+    if let Err(error) = moved.and_then(|()| fs::remove_file(&journal)) {
+        // If this fails as well, the journal stays, and the next installation or start tries again.
         undo_moves(user_dir, &moves)?;
         let _ = fs::remove_file(&journal);
         return Err(H5pError::Io(error));
     }
-    fs::remove_file(&journal)?;
     for backup in moves.iter().filter_map(|step| step.backup.as_ref()) {
         let _ = fs::remove_dir_all(user_dir.join(backup));
     }
@@ -362,35 +469,57 @@ pub fn clean_up_interrupted_install(user_dir: &Path) -> Result<()> {
     if !user_dir.is_dir() {
         return Ok(());
     }
-    let journal = user_dir.join(JOURNAL);
-    if journal.is_file() {
-        // An unreadable journal was not written completely: no library had been moved yet.
-        let moves: Vec<Move> = serde_json::from_slice(&fs::read(&journal)?).unwrap_or_default();
-        undo_moves(user_dir, &moves)?;
-        fs::remove_file(&journal)?;
-    }
+    finish_journal(user_dir)?;
     for entry in fs::read_dir(user_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        let is_backup = name
-            .strip_suffix(".old")
-            .or_else(|| name.strip_suffix(".tmp"))
-            .and_then(|rest| rest.rsplit_once('.'))
-            .is_some_and(|(_, id)| Uuid::parse_str(id).is_ok());
-        let is_leftover = name.starts_with(".install-") || (name.starts_with('.') && is_backup);
-        if is_leftover && entry.path().is_dir() {
+        // `.<folder>.<uuid>.old` or `.tmp`
+        let folder_of = |suffix: &str| {
+            let (folder, id) = name
+                .strip_prefix('.')?
+                .strip_suffix(suffix)?
+                .rsplit_once('.')?;
+            Uuid::parse_str(id).is_ok().then(|| user_dir.join(folder))
+        };
+        let only_copy_of = folder_of(".old").filter(|folder| !folder.exists());
+        let is_leftover = name.starts_with(".install-")
+            || folder_of(".old").is_some()
+            || folder_of(".tmp").is_some();
+        if !entry.path().is_dir() {
+            continue;
+        }
+        if let Some(folder) = only_copy_of {
+            fs::rename(entry.path(), folder)?;
+        } else if is_leftover {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
     Ok(())
 }
 
-/// An unpacked package with the libraries it would add or replace.
+/// An unpacked package. What of it would be installed is decided by [`WorkspaceManager::plan`].
 struct StagedInstall {
+    /// All libraries of the package.
     folders: Vec<LibraryFolder>,
-    request: InstallRequest,
+    session_id: Option<String>,
+    source: InstallSource,
+    content_type: Option<InstallType>,
     /// Removes the unpacked files when the installation is over or given up.
     _dir: Option<TempDir>,
+}
+
+/// Says that a document has a request of its editor open, see
+/// [`WorkspaceManager::begin_install_request`].
+pub(crate) struct OpenInstallRequest {
+    workspace: Arc<WorkspaceManager>,
+    session_id: String,
+}
+
+impl Drop for OpenInstallRequest {
+    fn drop(&mut self) {
+        let mut open = self.workspace.install_requests.lock();
+        open.remove(&self.session_id);
+    }
 }
 
 fn temp_dir(prefix: &str) -> Result<TempDir> {
@@ -474,9 +603,14 @@ impl WorkspaceManager {
         main_library: Option<&str>,
     ) -> Result<StagedInstall> {
         let installed = self.libraries().prepared_view(LibrarySet::V128);
-        let all = read_library_folders(embedded_libs_dir, self.core_version())?;
+        // A document stays as it is: only what it would add to the app has to be right.
+        let is_document = matches!(source, InstallSource::Document(_));
+        let folders = read_library_folders(embedded_libs_dir, self.core_version(), &|meta| {
+            is_document && !is_newer(meta, &installed)
+        })?;
         let content_type = main_library.and_then(|name| {
-            all.iter()
+            folders
+                .iter()
                 .rev()
                 .map(|(_, meta)| meta)
                 .find(|meta| meta.machine_name == name)
@@ -493,68 +627,17 @@ impl WorkspaceManager {
                         .or_else(|| self.installability(name).license),
                 })
         });
-        let folders: Vec<LibraryFolder> = all
-            .into_iter()
-            .filter(|(_, meta)| is_newer(meta, &installed))
-            .collect();
-        let users = if folders.is_empty() {
-            HashMap::new()
-        } else {
-            self.documents_by_library()
-        };
-        let libraries = folders
-            .iter()
-            .map(|(_, meta)| PlannedLibrary {
-                machine_name: meta.machine_name.clone(),
-                title: meta.title.clone(),
-                major_version: meta.major_version,
-                minor_version: meta.minor_version,
-                patch_version: meta.patch_version,
-                license: meta.license.clone(),
-                replaces_patch: installed.get(&meta.id()).map(|i| i.meta.patch_version),
-                used_by: users.get(&meta.id()).cloned().unwrap_or_default(),
-            })
-            .collect();
         Ok(StagedInstall {
             folders,
-            request: InstallRequest {
-                session_id: session_id.map(str::to_string),
-                source,
-                content_type,
-                libraries,
-            },
+            session_id: session_id.map(str::to_string),
+            source,
+            content_type,
             _dir: dir,
         })
     }
 
-    /// Asks (unless `ask` is off) and installs. One question at a time.
-    async fn ask_and_install(
-        self: &Arc<Self>,
-        staged: StagedInstall,
-        ask: bool,
-    ) -> Result<InstallOutcome> {
-        if staged.folders.is_empty() {
-            return Ok(InstallOutcome::Installed(Vec::new()));
-        }
-        if ask {
-            let _one_question = self.install_question.lock().await;
-            let approver = self.install_approver.read().clone();
-            let approved = match approver {
-                Some(approver) => approver(staged.request.clone()).await,
-                None => false,
-            };
-            if !approved {
-                return Ok(InstallOutcome::Declined);
-            }
-        }
-        let ws = Arc::clone(self);
-        blocking(move || ws.install_staged(&staged).map(InstallOutcome::Installed)).await
-    }
-
-    fn install_staged(&self, staged: &StagedInstall) -> Result<Vec<LibraryId>> {
-        let user_dir = self.user_libraries_dir()?;
-        let _guard = self.install_lock.lock();
-        // Another installation may have brought the same libraries while the question was open.
+    /// What of the package is new or newer than the installed libraries right now.
+    fn plan(&self, staged: &StagedInstall) -> Result<(Vec<LibraryFolder>, InstallRequest)> {
         let installed = self.libraries().prepared_view(LibrarySet::V128);
         let folders: Vec<LibraryFolder> = staged
             .folders
@@ -562,11 +645,115 @@ impl WorkspaceManager {
             .filter(|(_, meta)| is_newer(meta, &installed))
             .cloned()
             .collect();
-        install_folders(&folders, user_dir, &|from, to| fs::rename(from, to))?;
-        if !folders.is_empty() {
-            self.rescan_libraries()?;
+        let users = if folders.is_empty() {
+            HashMap::new()
+        } else {
+            self.documents_by_library()
+        };
+        let user_dir = self.user_libraries_dir()?;
+        let mut libraries = Vec::new();
+        for (_, meta) in &folders {
+            check_spelling(user_dir, &meta.id().folder_name())?;
+            let replaced = installed.get(&meta.id());
+            libraries.push(PlannedLibrary {
+                machine_name: meta.machine_name.clone(),
+                title: replaced.map_or(&meta.title, |i| &i.meta.title).clone(),
+                major_version: meta.major_version,
+                minor_version: meta.minor_version,
+                patch_version: meta.patch_version,
+                license: meta.license.clone(),
+                replaces_patch: replaced.map(|i| i.meta.patch_version),
+                used_by: users.get(&meta.id()).cloned().unwrap_or_default(),
+            });
         }
-        Ok(folders.iter().map(|(_, meta)| meta.id()).collect())
+        let request = InstallRequest {
+            session_id: staged.session_id.clone(),
+            source: staged.source.clone(),
+            content_type: staged.content_type.clone(),
+            libraries,
+        };
+        Ok((folders, request))
+    }
+
+    /// Registers a request of a document's editor until the returned value is dropped. `None` if
+    /// the document has one already: a page could open any number of them.
+    pub(crate) fn begin_install_request(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Option<OpenInstallRequest> {
+        let is_first = self.install_requests.lock().insert(session_id.to_string());
+        is_first.then(|| OpenInstallRequest {
+            workspace: Arc::clone(self),
+            session_id: session_id.to_string(),
+        })
+    }
+
+    /// Asks (unless `ask` is off) and installs. One question at a time. Asks again if something
+    /// changed meanwhile that the question didn't say.
+    async fn ask_and_install(
+        self: &Arc<Self>,
+        staged: StagedInstall,
+        ask: bool,
+    ) -> Result<InstallOutcome> {
+        let staged = Arc::new(staged);
+        let plan = || {
+            let (ws, staged) = (Arc::clone(self), Arc::clone(&staged));
+            blocking(move || Ok(ws.plan(&staged)?.1))
+        };
+        // Don't wait for the answer to another question if there is nothing to ask.
+        if plan().await?.libraries.is_empty() {
+            return Ok(InstallOutcome::Installed(Vec::new()));
+        }
+        let _one_question = match ask {
+            true => Some(self.install_question.lock().await),
+            false => None,
+        };
+        loop {
+            let mut approved = None;
+            if ask {
+                let request = plan().await?;
+                if request.libraries.is_empty() {
+                    return Ok(InstallOutcome::Installed(Vec::new()));
+                }
+                let approver = self.install_approver.read().clone();
+                let answer = match approver {
+                    Some(approver) => approver(request.clone()).await,
+                    None => false,
+                };
+                if !answer {
+                    return Ok(InstallOutcome::Declined);
+                }
+                approved = Some(request);
+            }
+            let (ws, staged) = (Arc::clone(self), Arc::clone(&staged));
+            let installed = blocking(move || ws.install_staged(&staged, approved.as_ref())).await?;
+            if let Some(ids) = installed {
+                return Ok(InstallOutcome::Installed(ids));
+            }
+        }
+    }
+
+    /// `None` if the package would now do something that `approved` doesn't cover.
+    fn install_staged(
+        &self,
+        staged: &StagedInstall,
+        approved: Option<&InstallRequest>,
+    ) -> Result<Option<Vec<LibraryId>>> {
+        let user_dir = self.user_libraries_dir()?;
+        let _guard = self.install_lock.lock();
+        let (folders, request) = self.plan(staged)?;
+        if approved.is_some_and(|approved| !approved.covers(&request)) {
+            return Ok(None);
+        }
+        if folders.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let result = install_folders(&folders, user_dir, &|from, to| fs::rename(from, to));
+        // After an error too: undoing it may have failed in part.
+        let rescanned = self.rescan_libraries();
+        result?;
+        rescanned?;
+        Ok(Some(folders.iter().map(|(_, meta)| meta.id()).collect()))
     }
 
     /// Downloads a content type from the configured hub and installs its libraries.
@@ -590,15 +777,18 @@ impl WorkspaceManager {
         let staged = self
             .stage_package(
                 package,
-                InstallSource::Hub(base_url),
+                InstallSource::Hub(base_url.clone()),
                 session_id,
                 Some(machine_name),
             )
             .await;
         if let Err(H5pError::CoreTooNew { message, .. }) = &staged {
-            self.refused_types
-                .write()
-                .insert(machine_name.to_string(), message.clone());
+            // Another hub may have been chosen during the download.
+            if self.hub_config().base_url.as_ref() == Some(&base_url) {
+                self.refused_types
+                    .write()
+                    .insert(machine_name.to_string(), message.clone());
+            }
         }
         self.ask_and_install(staged?, true).await
     }
@@ -681,7 +871,11 @@ impl WorkspaceManager {
             InstallOutcome::Installed(ids) => ids,
             InstallOutcome::Declined => return Ok(None),
         };
+        let ws = Arc::clone(self);
+        let id = session_id.to_string();
         blocking(move || {
+            // The document may have been closed while the question was open.
+            ws.get_session(&id)?;
             copy_media(&unpacked.path().join("content"), &content_dir)?;
             Ok(Some(UploadedPackage {
                 h5p_json: package.h5p_json,
@@ -694,7 +888,7 @@ impl WorkspaceManager {
 
     /// The libraries an open document brings along that are new or newer than the installed ones.
     pub fn document_install_request(&self, session_id: &str) -> Result<InstallRequest> {
-        Ok(self.stage_document(session_id)?.request)
+        Ok(self.plan(&self.stage_document(session_id)?)?.1)
     }
 
     fn stage_document(&self, session_id: &str) -> Result<StagedInstall> {
@@ -866,5 +1060,86 @@ mod tests {
         assert_eq!(state(&user), [pair("A-1.0", "1"), pair("C-1.0", "1")]);
         clean_up_interrupted_install(&user).unwrap();
         clean_up_interrupted_install(&tmp.path().join("none")).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rollback_is_finished_before_the_next_installation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let rename = |a: &Path, b: &Path| fs::rename(a, b);
+        install_folders(&[folder(tmp.path(), "A", 1)], &user, &rename).unwrap();
+        // What a failed rollback leaves: A moved away, its journal still there.
+        let backup = format!(".A-1.0.{}.old", Uuid::new_v4());
+        fs::rename(user.join("A-1.0"), user.join(&backup)).unwrap();
+        let moves = [Move {
+            folder: "A-1.0".into(),
+            backup: Some(backup),
+        }];
+        write_journal(&user.join(JOURNAL), &moves).unwrap();
+
+        install_folders(&[folder(tmp.path(), "B", 1)], &user, &rename).unwrap();
+        clean_up_interrupted_install(&user).unwrap();
+        assert_eq!(state(&user), [pair("A-1.0", "1"), pair("B-1.0", "1")]);
+    }
+
+    #[test]
+    fn undoing_goes_on_after_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path();
+        fs::create_dir_all(user.join("a.old")).unwrap();
+        fs::write(user.join("a.old/library.json"), "1").unwrap();
+        // A file in place of the folder can't be removed as one.
+        fs::create_dir_all(user.join("b.old")).unwrap();
+        fs::write(user.join("B-1.0"), "").unwrap();
+        let step = |folder: &str, backup: &str| Move {
+            folder: folder.into(),
+            backup: Some(backup.into()),
+        };
+        let moves = [step("A-1.0", "a.old"), step("B-1.0", "b.old")];
+        assert!(undo_moves(user, &moves).is_err());
+        assert!(user.join("A-1.0/library.json").is_file());
+    }
+
+    #[test]
+    fn the_clean_up_puts_back_the_only_copy_of_a_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: String, patch: &str| {
+            fs::create_dir_all(tmp.path().join(&name)).unwrap();
+            fs::write(tmp.path().join(name).join("library.json"), patch).unwrap();
+        };
+        write(format!(".A-1.0.{}.old", Uuid::new_v4()), "1");
+        write(format!(".B-1.0.{}.old", Uuid::new_v4()), "1");
+        write("B-1.0".into(), "2");
+        write(format!(".C-1.0.{}.tmp", Uuid::new_v4()), "1");
+        clean_up_interrupted_install(tmp.path()).unwrap();
+        assert_eq!(state(tmp.path()), [pair("A-1.0", "1"), pair("B-1.0", "2")]);
+    }
+
+    #[test]
+    fn the_question_stays_short_whatever_the_package_contains() {
+        let library = |i: usize, replaces_patch| PlannedLibrary {
+            machine_name: format!("Test.{i}.{}", "x".repeat(200)),
+            title: "y, z ".repeat(50),
+            major_version: u32::MAX,
+            minor_version: u32::MAX,
+            patch_version: u32::MAX,
+            license: Some(format!("{i} {}", "l".repeat(200))),
+            replaces_patch,
+            used_by: vec![format!("{i} {}", "t".repeat(200))],
+        };
+        for count in [8, 60] {
+            let request = InstallRequest {
+                session_id: None,
+                source: InstallSource::Document("d".repeat(500)),
+                content_type: None,
+                libraries: (0..count)
+                    .flat_map(|i| [library(i, None), library(i + 100, Some(1))])
+                    .collect(),
+            };
+            let text = request.question();
+            assert!(text.chars().count() < 3000, "{}", text.chars().count());
+            assert!(text.lines().count() < 50);
+            assert!(text.contains("more"));
+        }
     }
 }

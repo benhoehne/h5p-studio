@@ -1,4 +1,5 @@
-use crate::install::InstallOutcome;
+use crate::error::{H5pError, Result};
+use crate::install::{InstallOutcome, OpenInstallRequest};
 use crate::libraries::LibraryStore;
 use crate::server::ajax::{build_content_type_cache_json, AjaxQuery};
 use crate::server::AppState;
@@ -10,8 +11,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
@@ -112,6 +115,32 @@ fn install_declined() -> Response {
     .into_response()
 }
 
+fn install_pending() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "success": false,
+            "message": "Another installation waits for an answer.",
+            "errorCode": "INSTALL_PENDING"
+        })),
+    )
+        .into_response()
+}
+
+/// Runs an installation to its end even if the page gives up the request: the question stays on
+/// the screen, and its answer counts.
+async fn run_install<T: Send + 'static>(
+    request: OpenInstallRequest,
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    tokio::spawn(async move {
+        let _request = request;
+        work.await
+    })
+    .await
+    .map_err(|e| H5pError::Io(std::io::Error::other(e)))?
+}
+
 async fn handle_library_install(state: AppState, session_id: String, q: AjaxQuery) -> Response {
     if state.workspace.hub_config().base_url.is_none() {
         return (
@@ -135,11 +164,12 @@ async fn handle_library_install(state: AppState, session_id: String, q: AjaxQuer
         )
             .into_response();
     };
-    match state
-        .workspace
-        .install_library_from_hub(Some(&session_id), &machine_name)
-        .await
-    {
+    let Some(request) = state.workspace.begin_install_request(&session_id) else {
+        return install_pending();
+    };
+    let (ws, id) = (Arc::clone(&state.workspace), session_id.clone());
+    let work = async move { ws.install_library_from_hub(Some(&id), &machine_name).await };
+    match run_install(request, work).await {
         Ok(InstallOutcome::Installed(_)) => {}
         Ok(InstallOutcome::Declined) => return install_declined(),
         Err(e) => {
@@ -209,6 +239,9 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
         )
             .into_response();
     };
+    let Some(request) = state.workspace.begin_install_request(&session_id) else {
+        return install_pending();
+    };
     let Ok(mut multipart) = Multipart::from_request(req, &()).await else {
         return (
             StatusCode::BAD_REQUEST,
@@ -226,13 +259,17 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
             .into_response();
     }
 
-    let mut staged_h5p: Option<PathBuf> = None;
+    // Deleted when dropped, also if the request is given up.
+    let mut staged_h5p: Option<TempPath> = None;
     while let Ok(Some(mut field)) = multipart.next_field().await {
         let name = field.name().unwrap_or("").to_string();
         if name == "h5p" {
-            let part_path = tmp_dir.join(format!(".h5p-upload-{}.h5p", Uuid::new_v4().simple()));
-            let mut file = match tokio::fs::File::create(&part_path).await {
-                Ok(f) => f,
+            let created = tempfile::Builder::new()
+                .prefix(".h5p-upload-")
+                .suffix(".h5p")
+                .tempfile_in(&tmp_dir);
+            let (mut file, part_path) = match created.map(|f| f.into_parts()) {
+                Ok((file, path)) => (tokio::fs::File::from_std(file), path),
                 Err(e) => {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -245,7 +282,6 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
                 match field.chunk().await {
                     Ok(Some(chunk)) => {
                         if let Err(e) = file.write_all(&chunk).await {
-                            let _ = tokio::fs::remove_file(&part_path).await;
                             return (
                                 StatusCode::INTERNAL_SERVER_ERROR,
                                 Json(json!({"success": false, "message": e.to_string()})),
@@ -255,7 +291,6 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        let _ = tokio::fs::remove_file(&part_path).await;
                         return (
                             StatusCode::BAD_REQUEST,
                             Json(json!({"success": false, "message": e.to_string()})),
@@ -265,7 +300,6 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
                 }
             }
             if let Err(e) = file.flush().await {
-                let _ = tokio::fs::remove_file(&part_path).await;
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"success": false, "message": e.to_string()})),
@@ -284,12 +318,9 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
             .into_response();
     };
 
-    let result = state
-        .workspace
-        .install_uploaded_h5p(&session_id, &h5p_path)
-        .await;
-    let _ = tokio::fs::remove_file(&h5p_path).await;
-    let package = match result {
+    let (ws, id) = (Arc::clone(&state.workspace), session_id.clone());
+    let work = async move { ws.install_uploaded_h5p(&id, &h5p_path).await };
+    let package = match run_install(request, work).await {
         Ok(Some(package)) => package,
         Ok(None) => return install_declined(),
         Err(err) => {
