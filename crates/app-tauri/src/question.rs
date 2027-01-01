@@ -8,7 +8,9 @@
 //! - Linux: "Cancel" is preset; Escape and closing the dialog cancel.
 //!
 //! The button that says yes has to be chosen.
-use tauri::{AppHandle, WebviewWindow};
+use std::sync::Arc;
+use tauri::{AppHandle, WebviewWindow, WindowEvent};
+use tokio::sync::Notify;
 
 const CANCEL: &str = "Cancel";
 
@@ -21,10 +23,24 @@ pub async fn confirm(
     yes: &str,
 ) -> bool {
     let (answer, answered) = tokio::sync::oneshot::channel();
+    // The system may not report the end of a dialog whose window is gone.
+    let gone = Arc::new(Notify::new());
+    if let Some(window) = &window {
+        let gone = Arc::clone(&gone);
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                gone.notify_one();
+            }
+        });
+    }
     let (title, yes) = (title.to_string(), yes.to_string());
     let shown = app.run_on_main_thread(move || show(window, &title, &text, yes, answer));
     // A dialog that could not be shown, or went away without an answer, is a no.
-    shown.is_ok() && answered.await.unwrap_or(false)
+    shown.is_ok()
+        && tokio::select! {
+            answer = answered => answer.unwrap_or(false),
+            () = gone.notified() => false,
+        }
 }
 
 #[cfg(not(target_os = "linux"))]

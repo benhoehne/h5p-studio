@@ -31,6 +31,8 @@ pub async fn handle_post_ajax(
         )
             .into_response();
     };
+    // One spelling for each document: an id can also be written in capitals or without hyphens.
+    let session_id = session_arc.read().id.to_string();
     let action = q.action.as_deref().unwrap_or("");
     let view = Arc::clone(&session_arc.read().library_view);
 

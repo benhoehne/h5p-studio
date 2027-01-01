@@ -647,6 +647,17 @@ async fn a_request_given_up_leaves_one_question_whose_answer_counts() {
     let mut reply = [0u8; 12];
     second.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"HTTP/1.1 409");
+    // The same document, its id written differently.
+    let other_head = head.replace(
+        &doc.session_id,
+        &doc.session_id.replace('-', "").to_uppercase(),
+    );
+    assert_ne!(head, other_head);
+    let mut third = tokio::net::TcpStream::connect(host).await.unwrap();
+    third.write_all(other_head.as_bytes()).await.unwrap();
+    third.write_all(&body).await.unwrap();
+    third.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"HTTP/1.1 409");
 
     answer.send(true).unwrap();
     until("installation", || {
@@ -710,4 +721,91 @@ async fn a_document_with_nothing_new_is_not_checked_further() {
     let outcome = ws.install_document_libraries(&doc.session_id, true).await;
     assert!(matches!(outcome, Ok(InstallOutcome::Installed(ids)) if ids.is_empty()));
     assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unfinished_rollback_is_completed_before_the_plan_is_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 5)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    // The library is only in its backup, and the journal is still there.
+    let user = tmp.path().join("user");
+    let backup = format!(".Test.Type-1.0.{}.old", uuid::Uuid::new_v4());
+    fs::rename(user.join("Test.Type-1.0"), user.join(&backup)).unwrap();
+    let journal = json!([{ "folder": "Test.Type-1.0", "backup": backup }]);
+    fs::write(user.join(".install.json"), journal.to_string()).unwrap();
+    ws.rescan_libraries().unwrap();
+    assert!(patches(&ws, "Test.Type").is_empty());
+
+    let asked = answering(&ws, true);
+    package(&file, &[library("Test.Type", 3)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(patches(&ws, "Test.Type"), [("Test.Type".to_string(), 5)]);
+}
+
+#[tokio::test]
+async fn the_question_comes_again_if_another_document_is_affected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 1)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    let document = tmp.path().join("document.h5p");
+    fs::copy(&file, &document).unwrap();
+    let open = move |ws: &WorkspaceManager, title: &str| {
+        let id = ws.open_h5p(&document, LibrarySet::V128).unwrap().session_id;
+        ws.get_session(&id).unwrap().write().h5p_json.title = title.into();
+        id
+    };
+    let first = open(&ws, "Document A");
+
+    let asked = Asked::default();
+    let (log, weak, open) = (Arc::clone(&asked), Arc::downgrade(&ws), Arc::new(open));
+    ws.set_install_approver(Arc::new(move |request| {
+        let is_first = {
+            let mut log = log.lock().unwrap();
+            log.push(request);
+            log.len() == 1
+        };
+        let (ws, first, open) = (weak.upgrade().unwrap(), first.clone(), Arc::clone(&open));
+        Box::pin(async move {
+            if is_first {
+                ws.close_session(&first).await.unwrap();
+                open(&ws, "Document B");
+            }
+            true
+        })
+    }));
+    package(&file, &[library("Test.Type", 2)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    let named: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.libraries[0].used_by.clone())
+        .collect();
+    assert_eq!(named, [["Document A"], ["Document B"]]);
+}
+
+#[tokio::test]
+async fn a_deleted_library_does_not_come_back_from_a_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(tmp.path());
+    answering(&ws, true);
+    let file = tmp.path().join("in.h5p");
+    package(&file, &[library("Test.Type", 2)]);
+    ws.install_libraries_from_file(None, &file).await.unwrap();
+    // A backup that could not be removed after an update.
+    let user = tmp.path().join("user");
+    let backup = user.join(format!(".Test.Type-1.0.{}.old", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("library.json"), "{}").unwrap();
+    ws.delete_user_library("Test.Type-1.0").unwrap();
+    h5p_core::install::clean_up_interrupted_install(&user).unwrap();
+    assert!(tree(&user).is_empty());
 }

@@ -432,29 +432,6 @@ impl WorkspaceManager {
         out
     }
 
-    /// Deletes a user-installed library folder from `user_libraries_dir` and rescans the store.
-    pub fn delete_user_library(&self, folder_name: &str) -> Result<()> {
-        let user_dir = self.user_libraries_dir()?;
-        if folder_name.is_empty()
-            || folder_name.contains('/')
-            || folder_name.contains('\\')
-            || folder_name.contains("..")
-            || folder_name.starts_with('.')
-        {
-            return Err(H5pError::UnsafeArchivePath(PathBuf::from(folder_name)));
-        }
-        let target = user_dir.join(folder_name);
-        if !target.is_dir() {
-            return Err(H5pError::LibraryNotFound(format!(
-                "User-installed library `{folder_name}` not found (bundled libraries cannot be deleted)"
-            )));
-        }
-        let _guard = self.install_lock.lock();
-        fs::remove_dir_all(&target)?;
-        self.rescan_libraries()?;
-        Ok(())
-    }
-
     pub fn create_new(&self, library_set: LibrarySet) -> Result<DocumentSummary> {
         let id = Uuid::new_v4();
         let work_dir = self.workspaces_root.join(id.to_string());

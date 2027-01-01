@@ -246,10 +246,16 @@ impl InstallRequest {
                 told.id() == library.id()
                     && told.patch_version == library.patch_version
                     && told.replaces_patch == library.replaces_patch
-                    && told.used_by.len() >= library.used_by.len()
+                    && is_part_of(&library.used_by, &told.used_by)
             })
         })
     }
+}
+
+/// Are all `titles` in `told`, each at least as often?
+fn is_part_of(titles: &[String], told: &[String]) -> bool {
+    let count = |list: &[String], title: &String| list.iter().filter(|t| *t == title).count();
+    titles.iter().all(|t| count(titles, t) <= count(told, t))
 }
 
 /// Asks the user; `true` means install.
@@ -389,15 +395,40 @@ fn undo_moves(user_dir: &Path, moves: &[Move]) -> io::Result<()> {
     result
 }
 
-/// Undoes what an installation left that could not be completed or undone.
-fn finish_journal(user_dir: &Path) -> Result<()> {
+/// Undoes what an installation left that could not be completed or undone. `true` if there was
+/// something: the libraries have to be read again then.
+fn finish_journal(user_dir: &Path) -> Result<bool> {
     let journal = user_dir.join(JOURNAL);
-    if journal.is_file() {
-        // An unreadable journal was not written completely: no library had been moved yet.
-        let moves: Vec<Move> = serde_json::from_slice(&fs::read(&journal)?).unwrap_or_default();
-        undo_moves(user_dir, &moves)?;
-        fs::remove_file(&journal)?;
+    if !journal.is_file() {
+        return Ok(false);
     }
+    // An unreadable journal was not written completely: no library had been moved yet.
+    let moves: Vec<Move> = serde_json::from_slice(&fs::read(&journal)?).unwrap_or_default();
+    undo_moves(user_dir, &moves)?;
+    fs::remove_file(&journal)?;
+    Ok(true)
+}
+
+/// Name of the library folder that `name` was moved away from or copied for:
+/// `.<folder>.<uuid>.old` or `.tmp`.
+fn leftover_of<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let (folder, id) = name
+        .strip_prefix('.')?
+        .strip_suffix(suffix)?
+        .rsplit_once('.')?;
+    Uuid::parse_str(id).is_ok().then_some(folder)
+}
+
+/// Deletes an installed library together with its backups, which the clean-up at start would take
+/// for the only copy.
+fn delete_library(user_dir: &Path, folder: &str) -> Result<()> {
+    for entry in fs::read_dir(user_dir)? {
+        let entry = entry?;
+        if leftover_of(&entry.file_name().to_string_lossy(), ".old") == Some(folder) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    fs::remove_dir_all(user_dir.join(folder))?;
     Ok(())
 }
 
@@ -473,18 +504,11 @@ pub fn clean_up_interrupted_install(user_dir: &Path) -> Result<()> {
     for entry in fs::read_dir(user_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        // `.<folder>.<uuid>.old` or `.tmp`
-        let folder_of = |suffix: &str| {
-            let (folder, id) = name
-                .strip_prefix('.')?
-                .strip_suffix(suffix)?
-                .rsplit_once('.')?;
-            Uuid::parse_str(id).is_ok().then(|| user_dir.join(folder))
-        };
-        let only_copy_of = folder_of(".old").filter(|folder| !folder.exists());
+        let backup_of = leftover_of(&name, ".old").map(|folder| user_dir.join(folder));
         let is_leftover = name.starts_with(".install-")
-            || folder_of(".old").is_some()
-            || folder_of(".tmp").is_some();
+            || backup_of.is_some()
+            || leftover_of(&name, ".tmp").is_some();
+        let only_copy_of = backup_of.filter(|folder| !folder.exists());
         if !entry.path().is_dir() {
             continue;
         }
@@ -636,6 +660,38 @@ impl WorkspaceManager {
         })
     }
 
+    /// Undoes what an earlier installation left. Needed before a plan is made: until then an
+    /// installed library can be missing. The caller holds `install_lock`.
+    fn finish_earlier_install(&self, user_dir: &Path) -> Result<()> {
+        if finish_journal(user_dir)? {
+            self.rescan_libraries()?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a library from the user's folder.
+    pub fn delete_user_library(&self, folder_name: &str) -> Result<()> {
+        let user_dir = self.user_libraries_dir()?;
+        if folder_name.is_empty()
+            || folder_name.contains('/')
+            || folder_name.contains('\\')
+            || folder_name.contains("..")
+            || folder_name.starts_with('.')
+        {
+            return Err(H5pError::UnsafeArchivePath(PathBuf::from(folder_name)));
+        }
+        let _guard = self.install_lock.lock();
+        self.finish_earlier_install(user_dir)?;
+        if !user_dir.join(folder_name).is_dir() {
+            return Err(H5pError::LibraryNotFound(format!(
+                "User-installed library `{folder_name}` not found (bundled libraries cannot be deleted)"
+            )));
+        }
+        let deleted = delete_library(user_dir, folder_name);
+        self.rescan_libraries()?;
+        deleted
+    }
+
     /// What of the package is new or newer than the installed libraries right now.
     fn plan(&self, staged: &StagedInstall) -> Result<(Vec<LibraryFolder>, InstallRequest)> {
         let installed = self.libraries().prepared_view(LibrarySet::V128);
@@ -698,7 +754,11 @@ impl WorkspaceManager {
         let staged = Arc::new(staged);
         let plan = || {
             let (ws, staged) = (Arc::clone(self), Arc::clone(&staged));
-            blocking(move || Ok(ws.plan(&staged)?.1))
+            blocking(move || {
+                let _guard = ws.install_lock.lock();
+                ws.finish_earlier_install(ws.user_libraries_dir()?)?;
+                Ok(ws.plan(&staged)?.1)
+            })
         };
         // Don't wait for the answer to another question if there is nothing to ask.
         if plan().await?.libraries.is_empty() {
@@ -741,6 +801,7 @@ impl WorkspaceManager {
     ) -> Result<Option<Vec<LibraryId>>> {
         let user_dir = self.user_libraries_dir()?;
         let _guard = self.install_lock.lock();
+        self.finish_earlier_install(user_dir)?;
         let (folders, request) = self.plan(staged)?;
         if approved.is_some_and(|approved| !approved.covers(&request)) {
             return Ok(None);
