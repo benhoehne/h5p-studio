@@ -1,11 +1,12 @@
 use crate::menu;
 use crate::settings::{AppSettings, WindowBounds};
 use crate::windows::{
-    capture_window_bounds, choose_open_target, spawn_document_window, OpenTarget, WindowDocInfo,
+    capture_window_bounds, choose_open_target, focused_window, spawn_document_window, OpenTarget,
+    WindowDocInfo,
 };
 use h5p_core::{
-    DocumentSummary, InstalledLibraryInfo, LibraryCandidate, LibrarySet, RecoverableSession,
-    SavePayload, ServerHandle, WorkspaceManager,
+    DocumentSummary, InstallOutcome, InstallRequest, InstallSource, InstalledLibraryInfo,
+    LibrarySet, RecoverableSession, SavePayload, ServerHandle, WorkspaceManager,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -849,89 +850,68 @@ fn has_zip_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
 }
 
-#[tauri::command]
-pub fn check_session_library_updates(
-    window: WebviewWindow,
-    state: State<'_, StudioState>,
-) -> Result<Vec<LibraryCandidate>, String> {
-    let session_id = state.session_id_for_window(window.label())?;
-    state
-        .workspace
-        .inspect_session_library_updates(&session_id)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn confirm_install_libraries(
-    app: AppHandle,
-    window: WebviewWindow,
-    candidates: Vec<LibraryCandidate>,
-) -> Result<bool, String> {
-    let mut lines: Vec<String> = candidates
-        .iter()
-        .take(8)
-        .map(|c| match c.existing_patch_version {
-            Some(old) => format!(
-                "• {} {}.{}.{} (update from {}.{}.{})",
-                c.title,
-                c.major_version,
-                c.minor_version,
-                c.patch_version,
-                c.major_version,
-                c.minor_version,
-                old
-            ),
-            None => format!(
-                "• {} {}.{}.{} (new)",
-                c.title, c.major_version, c.minor_version, c.patch_version
-            ),
-        })
-        .collect();
-    if candidates.len() > 8 {
-        lines.push(format!("• … and {} more", candidates.len() - 8));
-    }
-    let msg = format!(
-        "This H5P file contains {} new or updated {}:\n\n{}\n\nDo you want to install them into your local H5P Studio library store?",
-        candidates.len(),
-        if candidates.len() == 1 { "library" } else { "libraries" },
-        lines.join("\n")
-    );
-
+/// Asks in the window of the document before libraries are installed. The question belongs to the
+/// app itself: nothing shown inside a document can answer it.
+pub async fn ask_install(app: AppHandle, request: InstallRequest) -> bool {
+    let state = app.state::<StudioState>();
+    let label = request.session_id.as_ref().and_then(|id| {
+        let sessions = state.window_sessions.lock().unwrap();
+        sessions
+            .iter()
+            .find(|(_, session)| *session == id)
+            .map(|(label, _)| label.clone())
+    });
+    let window = label
+        .and_then(|label| app.get_webview_window(&label))
+        .or_else(|| focused_window(&app));
+    let keep = match request.source {
+        InstallSource::Document(_) => "Keep in Document Only",
+        _ => "Don't Install",
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(msg)
-        .title("Install / Update Libraries")
+    let mut dialog = app
+        .dialog()
+        .message(request.question())
+        .title("Install Libraries")
         .kind(MessageDialogKind::Info)
-        .parent(&window)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Install".into(),
-            "Keep in Document Only".into(),
-        ))
-        .show_with_result(move |res| {
-            let _ = tx.send(res);
-        });
-    let res = rx
-        .await
-        .map_err(|_| "Library install dialog closed unexpectedly".to_string())?;
-    let install = matches!(res, MessageDialogResult::Ok | MessageDialogResult::Yes)
-        || matches!(&res, MessageDialogResult::Custom(s) if s == "Install");
-    Ok(install)
+            keep.into(),
+        ));
+    if let Some(window) = &window {
+        dialog = dialog.parent(window);
+    }
+    dialog.show_with_result(move |res| {
+        let _ = tx.send(res);
+    });
+    match rx.await {
+        Ok(MessageDialogResult::Ok | MessageDialogResult::Yes) => true,
+        Ok(MessageDialogResult::Custom(button)) => button == "Install",
+        _ => false,
+    }
 }
 
+/// Offers the libraries an opened document brings along, as set in "Library import". Returns how
+/// many were installed.
 #[tauri::command]
-pub async fn install_session_libraries(
+pub async fn offer_document_libraries(
     window: WebviewWindow,
     state: State<'_, StudioState>,
 ) -> Result<usize, String> {
     let session_id = state.session_id_for_window(window.label())?;
-    let workspace = state.workspace.clone();
-    let installed = tauri::async_runtime::spawn_blocking(move || {
-        workspace.install_session_embedded_libraries(&session_id)
+    let policy = state.settings.lock().unwrap().library_import_policy.clone();
+    if policy == "never" {
+        return Ok(0);
+    }
+    let outcome = state
+        .workspace
+        .install_document_libraries(&session_id, policy != "auto")
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(match outcome {
+        InstallOutcome::Installed(ids) => ids.len(),
+        InstallOutcome::Declined => 0,
     })
-    .await
-    .map_err(|e| format!("Failed to join library install task: {e}"))?
-    .map_err(|e| e.to_string())?;
-    Ok(installed.len())
 }
 
 #[tauri::command]
@@ -962,14 +942,16 @@ pub async fn add_libraries_from_dialog(
     let path = file_path
         .into_path()
         .map_err(|e| format!("Selected file is not a local path: {e}"))?;
-    let workspace = state.workspace.clone();
-    let installed = tauri::async_runtime::spawn_blocking(move || {
-        workspace.install_libraries_from_h5p_file(&path)
+    let session_id = state.session_id_for_window(window.label()).ok();
+    let outcome = state
+        .workspace
+        .install_libraries_from_file(session_id.as_deref(), &path)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(match outcome {
+        InstallOutcome::Installed(ids) => Some(ids.len()),
+        InstallOutcome::Declined => None,
     })
-    .await
-    .map_err(|e| format!("Failed to join library import task: {e}"))?
-    .map_err(|e| e.to_string())?;
-    Ok(Some(installed.len()))
 }
 
 #[tauri::command]

@@ -1,12 +1,13 @@
-use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
+use h5p_core::{CoreAssetManifest, H5pAssetPaths, InstallOutcome, LibrarySet, WorkspaceManager};
 use serde_json::json;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-fn synthetic_workspace(user_dir: PathBuf) -> WorkspaceManager {
+fn synthetic_workspace(user_dir: PathBuf) -> Arc<WorkspaceManager> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let paths = H5pAssetPaths {
         core_dir: root.join("core"),
@@ -17,7 +18,9 @@ fn synthetic_workspace(user_dir: PathBuf) -> WorkspaceManager {
         mathjax_dir: None,
     };
     let manifest = CoreAssetManifest::embedded_v128().unwrap();
-    WorkspaceManager::new(paths, manifest).unwrap()
+    let ws = WorkspaceManager::new(paths, manifest).unwrap();
+    ws.set_install_approver(Arc::new(|_| Box::pin(async { true })));
+    Arc::new(ws)
 }
 
 fn write_pkg_with_libs(path: &std::path::Path, libs: &[(&str, &str, u32, u32, u32)]) {
@@ -58,8 +61,8 @@ fn write_pkg_with_libs(path: &std::path::Path, libs: &[(&str, &str, u32, u32, u3
     zip.finish().unwrap();
 }
 
-#[test]
-fn inspect_install_list_and_delete_user_libraries() {
+#[tokio::test]
+async fn inspect_install_list_and_delete_user_libraries() {
     let tmp = tempfile::tempdir().unwrap();
     let user_dir = tmp.path().join("user_libs");
     let ws = synthetic_workspace(user_dir.clone());
@@ -75,33 +78,38 @@ fn inspect_install_list_and_delete_user_libraries() {
     );
 
     let doc = ws.open_h5p(&pkg, LibrarySet::V128).unwrap();
-    let candidates = ws.inspect_session_library_updates(&doc.session_id).unwrap();
+    let candidates = ws
+        .document_install_request(&doc.session_id)
+        .unwrap()
+        .libraries;
     assert_eq!(candidates.len(), 2);
 
     let brand_new = candidates
         .iter()
-        .find(|c| c.folder_name == "Test.BrandNew-1.0")
+        .find(|c| c.machine_name == "Test.BrandNew")
         .unwrap();
-    assert_eq!(brand_new.existing_patch_version, None);
+    assert_eq!(brand_new.replaces_patch, None);
     assert_eq!(brand_new.patch_version, 2);
 
     let upgraded = candidates
         .iter()
-        .find(|c| c.folder_name == "Test.Main-1.1")
+        .find(|c| c.machine_name == "Test.Main")
         .unwrap();
-    assert_eq!(upgraded.existing_patch_version, Some(0));
+    assert_eq!(upgraded.replaces_patch, Some(0));
     assert_eq!(upgraded.patch_version, 9);
 
     // Install embedded libraries into user overlay
-    let installed = ws
-        .install_session_embedded_libraries(&doc.session_id)
+    let outcome = ws
+        .install_document_libraries(&doc.session_id, true)
+        .await
         .unwrap();
-    assert_eq!(installed.len(), 2);
+    assert!(matches!(outcome, InstallOutcome::Installed(ids) if ids.len() == 2));
 
     // After installing, inspecting again reports 0 pending updates
     assert!(ws
-        .inspect_session_library_updates(&doc.session_id)
+        .document_install_request(&doc.session_id)
         .unwrap()
+        .libraries
         .is_empty());
 
     // list_installed_libraries marks them as user-installed

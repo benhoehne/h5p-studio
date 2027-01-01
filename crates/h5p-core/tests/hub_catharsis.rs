@@ -5,7 +5,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use h5p_core::{
     normalize_hub_base_url, start_server, CoreAssetManifest, H5pAssetPaths, LibrarySet,
-    WorkspaceManager,
+    WorkspaceManager, OFFICIAL_HUB_URL,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -25,7 +25,9 @@ fn synthetic_workspace(user_dir: PathBuf) -> Arc<WorkspaceManager> {
         user_libraries_dir: Some(user_dir),
         mathjax_dir: None,
     };
-    Arc::new(WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap())
+    let ws = WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap();
+    ws.set_install_approver(Arc::new(|_| Box::pin(async { true })));
+    Arc::new(ws)
 }
 
 fn build_pkg(folder: &str, machine: &str) -> Vec<u8> {
@@ -61,10 +63,10 @@ fn hub_url_normalization_supports_official_catharsis_and_offline() {
     assert_eq!(normalize_hub_base_url("").unwrap(), None);
     assert_eq!(normalize_hub_base_url("   ").unwrap(), None);
     assert_eq!(
-        normalize_hub_base_url("https://api.h5p.org/v1/")
+        normalize_hub_base_url("https://hub-api.h5p.org/v1/")
             .unwrap()
             .as_deref(),
-        Some("https://api.h5p.org/v1")
+        Some(OFFICIAL_HUB_URL)
     );
     assert_eq!(
         normalize_hub_base_url("https://catharsis.example.org/content-types/")

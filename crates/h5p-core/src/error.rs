@@ -33,6 +33,12 @@ pub enum H5pError {
     #[error("Assets directory not found: {0}")]
     AssetsNotFound(String),
 
+    #[error("{library}: {message} Nothing was installed.")]
+    CoreTooNew { library: String, message: String },
+
+    #[error("Can't be installed: {0}")]
+    NotInstallable(String),
+
     #[error("Save failed: {0}")]
     SaveFailed(String),
 }

@@ -1,11 +1,10 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
-use h5p_core::package::{
-    extract_h5p_package_with_limits, install_extracted_libraries, ExtractionLimits,
+use h5p_core::package::{extract_h5p_package_with_limits, ExtractionLimits};
+use h5p_core::{
+    CoreAssetManifest, H5pAssetPaths, H5pError, InstallOutcome, LibrarySet, WorkspaceManager,
 };
-use h5p_core::{CoreAssetManifest, H5pAssetPaths, H5pError, LibrarySet, WorkspaceManager};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
@@ -28,7 +27,9 @@ fn synthetic_workspace_with_user_dir(user_dir: PathBuf) -> Arc<WorkspaceManager>
         mathjax_dir: None,
     };
     let manifest = CoreAssetManifest::embedded_v128().expect("manifest should parse");
-    Arc::new(WorkspaceManager::new(paths, manifest).expect("synthetic workspace init"))
+    let ws = WorkspaceManager::new(paths, manifest).expect("synthetic workspace init");
+    ws.set_install_approver(Arc::new(|_| Box::pin(async { true })));
+    Arc::new(ws)
 }
 
 fn build_h5p_bytes(folder_name: &str, machine_name: &str, major: u32, minor: u32) -> Vec<u8> {
@@ -235,32 +236,21 @@ fn extraction_limits_reject_excess_entries_and_bytes() {
     assert!(matches!(err, H5pError::InvalidPackage(_)) && err.to_string().contains("20"));
 }
 
-#[test]
-fn failed_install_leaves_no_visible_library_folder() {
+#[tokio::test]
+async fn failed_install_leaves_no_visible_library_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let staged = tmp.path().join("embedded_libs");
-    let lib_dir = staged.join("Test.Broken-1.0");
-    fs::create_dir_all(&lib_dir).unwrap();
+    let not_a_folder = tmp.path().join("not_a_dir");
+    File::create(&not_a_folder).unwrap();
+    let ws = synthetic_workspace_with_user_dir(not_a_folder.clone());
+    let pkg = tmp.path().join("pkg.h5p");
     fs::write(
-        lib_dir.join("library.json"),
-        serde_json::to_vec(&json!({
-            "title": "Broken",
-            "machineName": "Test.Broken",
-            "majorVersion": 1,
-            "minorVersion": 0,
-            "patchVersion": 0,
-            "runnable": 1
-        }))
-        .unwrap(),
+        &pkg,
+        build_h5p_bytes("Test.Broken-1.0", "Test.Broken", 1, 0),
     )
     .unwrap();
 
-    let bad_user_dir = tmp.path().join("not_a_dir");
-    File::create(&bad_user_dir).unwrap();
-
-    let res = install_extracted_libraries(&staged, &bad_user_dir, &HashMap::new());
-    assert!(res.is_err());
-    assert!(!bad_user_dir.join("Test.Broken-1.0").exists());
+    assert!(ws.install_libraries_from_file(None, &pkg).await.is_err());
+    assert!(!not_a_folder.join("Test.Broken-1.0").exists());
 }
 
 #[tokio::test]
@@ -322,8 +312,8 @@ fn build_library_only_h5p_bytes(folder_name: &str, machine_name: &str) -> Vec<u8
     cursor.into_inner()
 }
 
-#[test]
-fn hub_install_accepts_library_only_package_without_h5p_json() {
+#[tokio::test]
+async fn hub_install_accepts_library_only_package_without_h5p_json() {
     let tmp = tempfile::tempdir().unwrap();
     let user_dir = tmp.path().join("user_libs");
     let ws = synthetic_workspace_with_user_dir(user_dir.clone());
@@ -335,17 +325,21 @@ fn hub_install_accepts_library_only_package_without_h5p_json() {
     )
     .unwrap();
 
-    let installed = ws
-        .install_libraries_from_h5p_file(&pkg)
+    let outcome = ws
+        .install_libraries_from_file(None, &pkg)
+        .await
         .expect("library-only package should install");
+    let InstallOutcome::Installed(installed) = outcome else {
+        panic!("declined");
+    };
     assert!(installed
         .iter()
         .any(|id| id.machine_name == "Test.LibOnly" && id.major_version == 1));
     assert!(user_dir.join("Test.LibOnly-1.0/library.json").is_file());
 }
 
-#[test]
-fn hub_install_rejects_package_without_any_library() {
+#[tokio::test]
+async fn hub_install_rejects_package_without_any_library() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = synthetic_workspace_with_user_dir(tmp.path().join("user_libs"));
 
@@ -361,7 +355,8 @@ fn hub_install_rejects_package_without_any_library() {
     fs::write(&pkg, cursor.into_inner()).unwrap();
 
     let err = ws
-        .install_libraries_from_h5p_file(&pkg)
+        .install_libraries_from_file(None, &pkg)
+        .await
         .expect_err("package without libraries must be rejected");
     assert!(
         err.to_string().contains("no H5P libraries"),

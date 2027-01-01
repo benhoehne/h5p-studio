@@ -7,7 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-pub const OFFICIAL_HUB_URL: &str = "https://api.h5p.org/v1";
+/// The hub behind "Official H5P Hub". Only place with this address; the interface gets it at start.
+pub const OFFICIAL_HUB_URL: &str = "https://hub-api.h5p.org/v1";
+/// Official addresses that no longer get current versions. Saved settings move away from them once.
+pub const FORMER_OFFICIAL_HUB_URLS: [&str; 1] = ["https://api.h5p.org/v1"];
 pub const HUB_CACHE_TTL_MS: u64 = 6 * 60 * 60 * 1000; // 6 hours
 const MAX_HUB_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
 
@@ -55,7 +58,7 @@ impl HubDiskCache {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HubConfig {
-    /// Normalized Hub API base URL (e.g. `https://api.h5p.org/v1` or `https://catharsis.example.org`).
+    /// Normalized Hub API base URL (e.g. [`OFFICIAL_HUB_URL`] or `https://catharsis.example.org`).
     /// `None` means offline mode (local libraries only).
     pub base_url: Option<String>,
     /// Site UUID v4 used in `POST /content-types` requests (required by both official Hub & Catharsis).
@@ -120,10 +123,10 @@ fn default_api_major() -> u32 {
 #[serde(rename_all = "camelCase")]
 pub struct HubContentType {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub version: HubVersion,
     #[serde(default)]
-    pub core_api_version_needed: HubApiVersion,
+    pub core_api_version_needed: Option<HubApiVersion>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -136,10 +139,13 @@ pub struct HubContentType {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub is_recommended: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub popularity: u64,
+    /// `None`: the hub says nothing about it.
+    #[serde(default)]
+    pub restricted: Option<bool>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub screenshots: Vec<Value>,
     #[serde(default)]
@@ -158,8 +164,147 @@ pub struct HubContentType {
 
 #[derive(Debug, Deserialize)]
 struct HubRegistryResponse {
-    #[serde(rename = "contentTypes", default)]
+    #[serde(
+        rename = "contentTypes",
+        default,
+        deserialize_with = "readable_content_types"
+    )]
     content_types: Vec<HubContentType>,
+}
+
+/// Leaves out entries that can't be read, so that one of them doesn't hide the whole catalog.
+fn readable_content_types<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<HubContentType>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").cloned().unwrap_or_default();
+            serde_json::from_value(entry)
+                .map_err(|e| tracing::warn!(%id, "Skipping unreadable Hub catalog entry: {e}"))
+                .ok()
+        })
+        .collect())
+}
+
+/// Whether the app can install a content type of the hub, as far as the hub tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallableState {
+    Yes,
+    No,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallableReason {
+    /// The hub reports it as unrestricted, with a license and a core version the app has.
+    Reported,
+    Restricted,
+    CoreTooNew,
+    /// The hub leaves out the restriction, the license or the core version.
+    NotReported,
+    NotInCatalog,
+}
+
+/// Answer to "can this content type be installed freely?", with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installability {
+    pub state: InstallableState,
+    pub reason: InstallableReason,
+    /// The reason in words.
+    pub message: String,
+    /// The license as the hub names it, e.g. `MIT`.
+    pub license: Option<String>,
+}
+
+impl Installability {
+    pub fn not_in_catalog() -> Self {
+        Self {
+            state: InstallableState::Unknown,
+            reason: InstallableReason::NotInCatalog,
+            message: "The Hub catalog doesn't list this content type.".into(),
+            license: None,
+        }
+    }
+
+    pub fn core_too_new(message: String, license: Option<String>) -> Self {
+        Self {
+            state: InstallableState::No,
+            reason: InstallableReason::CoreTooNew,
+            message,
+            license,
+        }
+    }
+}
+
+impl HubContentType {
+    /// The name of the license (`{"id": "MIT", …}` or plain text).
+    pub fn license_name(&self) -> Option<String> {
+        let license = self.license.as_ref()?;
+        license
+            .get("id")
+            .unwrap_or(license)
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Judges the catalog entry for an app with H5P core `core` (major, minor).
+    pub fn installability(&self, core: (u32, u32)) -> Installability {
+        let license = self.license_name();
+        if self.restricted == Some(true) {
+            return Installability {
+                state: InstallableState::No,
+                reason: InstallableReason::Restricted,
+                message: "The Hub reports this content type as restricted.".into(),
+                license,
+            };
+        }
+        let needed = self
+            .core_api_version_needed
+            .as_ref()
+            .map(|v| (v.major, v.minor));
+        if let Some(needed) = needed.filter(|n| *n > core) {
+            return Installability::core_too_new(core_too_new_message(needed, core), license);
+        }
+        let missing: Vec<&str> = [
+            (self.restricted.is_none(), "whether it is restricted"),
+            (license.is_none(), "its license"),
+            (needed.is_none(), "the H5P core it needs"),
+        ]
+        .iter()
+        .filter_map(|(is_missing, what)| is_missing.then_some(*what))
+        .collect();
+        if missing.is_empty() {
+            return Installability {
+                state: InstallableState::Yes,
+                reason: InstallableReason::Reported,
+                message: "The Hub reports this content type as unrestricted.".into(),
+                license,
+            };
+        }
+        Installability {
+            state: InstallableState::Unknown,
+            reason: InstallableReason::NotReported,
+            message: format!("The Hub doesn't say {}.", missing.join(", ")),
+            license,
+        }
+    }
+}
+
+pub fn core_too_new_message(needed: (u32, u32), core: (u32, u32)) -> String {
+    format!(
+        "Needs H5P core {}.{}, this version of H5P Studio has {}.{}. Update H5P Studio.",
+        needed.0, needed.1, core.0, core.1
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,8 +312,16 @@ struct SiteRegisterResponse {
     uuid: Option<String>,
 }
 
+/// The address to use instead of a saved one that used to be the official hub.
+pub fn replaced_hub_url(saved: &str) -> Option<&'static str> {
+    let saved = normalize_hub_base_url(saved).ok().flatten()?;
+    FORMER_OFFICIAL_HUB_URLS
+        .contains(&saved.as_str())
+        .then_some(OFFICIAL_HUB_URL)
+}
+
 /// Validates and normalizes an H5P Content Type Hub base URL (supporting both the official
-/// `https://api.h5p.org/v1` and custom Catharsis servers like `https://catharsis.example.org`).
+/// hub and custom Catharsis servers like `https://catharsis.example.org`).
 /// Empty/whitespace input returns `Ok(None)` (offline mode).
 pub fn normalize_hub_base_url(raw: &str) -> Result<Option<String>> {
     let trimmed = raw.trim();
@@ -225,8 +378,8 @@ fn shared_http_client() -> Result<&'static reqwest::Client> {
 }
 
 /// Fetches the content-type registry from an official H5P Hub or Catharsis server.
-/// Uses a local UUID v4 directly (skipping the slow `/sites` RTT on both `api.h5p.org`
-/// and Catharsis), falling back to `POST /sites` only if `/content-types` rejects the UUID.
+/// Uses a local UUID v4 directly (skipping the slow `/sites` RTT on both the official
+/// hub and Catharsis), falling back to `POST /sites` only if `/content-types` rejects the UUID.
 pub async fn fetch_hub_registry(
     base_url: &str,
     existing_uuid: &str,
@@ -363,5 +516,95 @@ mod registry_format_tests {
         assert_eq!((ct.version.minor, ct.version.patch), (3, 12));
         assert_eq!(ct.tutorial, "");
         assert!(ct.keywords.is_empty());
+    }
+
+    fn parse(json: &str) -> Vec<HubContentType> {
+        let response: HubRegistryResponse = serde_json::from_str(json).unwrap();
+        response.content_types
+    }
+
+    #[test]
+    fn registry_accepts_null_in_every_optional_field() {
+        let types = parse(
+            r#"{"contentTypes":[{
+                "id": "H5P.Nulls", "version": null, "coreApiVersionNeeded": null, "title": null,
+                "summary": null, "description": null, "icon": null, "createdAt": null,
+                "updatedAt": null, "isRecommended": null, "popularity": null, "screenshots": null,
+                "license": null, "owner": null, "example": null, "tutorial": null,
+                "keywords": null, "categories": null, "restricted": null
+            }]}"#,
+        );
+        assert_eq!(types.len(), 1);
+        assert!(types[0].core_api_version_needed.is_none());
+        assert_eq!(types[0].restricted, None);
+    }
+
+    #[test]
+    fn an_unreadable_entry_does_not_hide_the_others() {
+        let types = parse(
+            r#"{"contentTypes":[
+                {"title": "no id"},
+                {"id": "H5P.Bad", "version": {"major": "one"}},
+                {"id": "H5P.Good", "version": {"major": 1, "minor": 2, "patch": 3}}
+            ]}"#,
+        );
+        assert_eq!(types.len(), 1);
+        assert_eq!(types[0].id, "H5P.Good");
+    }
+
+    fn judged(fields: serde_json::Value) -> Installability {
+        let mut entry = serde_json::json!({ "id": "H5P.Some" });
+        for (key, value) in fields.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        serde_json::from_value::<HubContentType>(entry)
+            .unwrap()
+            .installability((1, 28))
+    }
+
+    #[test]
+    fn free_restricted_unknown_and_too_new_types_are_told_apart() {
+        use serde_json::json;
+        let core = json!({"major": 1, "minor": 28});
+        let mit = json!({"id": "MIT", "attributes": {}});
+
+        let free = judged(json!({
+            "restricted": false, "license": mit, "coreApiVersionNeeded": core
+        }));
+        assert_eq!(free.state, InstallableState::Yes);
+        assert_eq!(free.license.as_deref(), Some("MIT"));
+
+        let restricted = judged(json!({
+            "restricted": true, "license": mit, "coreApiVersionNeeded": core
+        }));
+        assert_eq!(restricted.state, InstallableState::No);
+        assert_eq!(restricted.reason, InstallableReason::Restricted);
+
+        let too_new = judged(json!({
+            "restricted": false, "license": mit,
+            "coreApiVersionNeeded": {"major": 1, "minor": 29}
+        }));
+        assert_eq!(too_new.state, InstallableState::No);
+        assert_eq!(too_new.reason, InstallableReason::CoreTooNew);
+        assert!(too_new.message.contains("1.29") && too_new.message.contains("1.28"));
+    }
+
+    #[test]
+    fn what_the_hub_leaves_out_makes_the_answer_unknown() {
+        use serde_json::json;
+        let core = json!({"major": 1, "minor": 0});
+        let no_restriction = judged(json!({
+            "license": {"id": "MIT"}, "coreApiVersionNeeded": core
+        }));
+        assert_eq!(no_restriction.state, InstallableState::Unknown);
+        assert!(no_restriction.message.contains("restricted"));
+
+        let no_license = judged(json!({"restricted": false, "coreApiVersionNeeded": core}));
+        assert_eq!(no_license.state, InstallableState::Unknown);
+        assert!(no_license.message.contains("license"));
+
+        let no_core = judged(json!({"restricted": false, "license": "MIT"}));
+        assert_eq!(no_core.state, InstallableState::Unknown);
+        assert!(no_core.message.contains("core"));
     }
 }

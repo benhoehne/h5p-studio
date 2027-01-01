@@ -1,11 +1,13 @@
 //! Which patch version of a library an opened package uses when the same major.minor is installed.
 use h5p_core::{
-    CoreAssetManifest, H5pAssetPaths, LibraryId, LibrarySet, SavePayload, WorkspaceManager,
+    CoreAssetManifest, H5pAssetPaths, InstallOutcome, LibraryId, LibrarySet, SavePayload,
+    WorkspaceManager,
 };
 use serde_json::json;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
 fn library_json(patch: u32) -> String {
@@ -16,7 +18,7 @@ fn library_json(patch: u32) -> String {
     .to_string()
 }
 
-fn workspace(tmp: &Path, installed_patch: u32) -> WorkspaceManager {
+fn workspace(tmp: &Path, installed_patch: u32) -> Arc<WorkspaceManager> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let user = tmp.join("user");
     let dir = user.join("Test.Patch-1.6");
@@ -31,7 +33,9 @@ fn workspace(tmp: &Path, installed_patch: u32) -> WorkspaceManager {
         user_libraries_dir: Some(user),
         mathjax_dir: None,
     };
-    WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap()
+    let ws = WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap();
+    ws.set_install_approver(Arc::new(|_| Box::pin(async { true })));
+    Arc::new(ws)
 }
 
 fn package(path: &Path, patch: u32) {
@@ -135,48 +139,60 @@ fn newer_patch_in_the_package_stays_in_its_document() {
     let on_disk = fs::read_to_string(tmp.path().join("user/Test.Patch-1.6/a.js")).unwrap();
     assert_eq!(on_disk, "installed");
     // The offer to install it is still made.
-    let offered = ws.inspect_session_library_updates(&doc.session_id).unwrap();
+    let offered = ws
+        .document_install_request(&doc.session_id)
+        .unwrap()
+        .libraries;
     assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0].existing_patch_version, Some(66));
+    assert_eq!(offered[0].replaces_patch, Some(66));
 }
 
-#[test]
-fn installing_the_libraries_of_the_document_updates_every_session() {
+#[tokio::test]
+async fn installing_the_libraries_of_the_document_updates_every_session() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = workspace(tmp.path(), 66);
     let newer = tmp.path().join("newer.h5p");
     package(&newer, 79);
     let doc = ws.open_h5p(&newer, LibrarySet::V128).unwrap();
     let blank = ws.create_new(LibrarySet::V128).unwrap();
-    let installed = ws
-        .install_session_embedded_libraries(&doc.session_id)
+    let outcome = ws
+        .install_document_libraries(&doc.session_id, true)
+        .await
         .unwrap();
-    assert_eq!(installed.len(), 1);
+    assert!(matches!(outcome, InstallOutcome::Installed(ids) if ids.len() == 1));
     assert_eq!(installed_patch(&ws), 79);
     assert_eq!(session_patch(&ws, &blank.session_id), 79);
 }
 
 /// An upload is compared with what is installed, not with what the open document brought along.
-#[test]
-fn upload_installs_a_newer_library_the_document_already_carries() {
+#[tokio::test]
+async fn upload_installs_a_newer_library_the_document_already_carries() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = workspace(tmp.path(), 66);
     let newer = tmp.path().join("newer.h5p");
     package(&newer, 79);
     let doc = ws.open_h5p(&newer, LibrarySet::V128).unwrap();
-    let (_, _, installed) = ws.install_uploaded_h5p(&doc.session_id, &newer).unwrap();
+    let package = ws
+        .install_uploaded_h5p(&doc.session_id, &newer)
+        .await
+        .unwrap();
+    let installed = package.unwrap().installed;
     assert_eq!(installed, vec![LibraryId::new("Test.Patch", 1, 6)]);
     assert_eq!(installed_patch(&ws), 79);
 }
 
-#[test]
-fn upload_never_replaces_a_newer_installed_library() {
+#[tokio::test]
+async fn upload_never_replaces_a_newer_installed_library() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = workspace(tmp.path(), 79);
     let older = tmp.path().join("older.h5p");
     package(&older, 66);
     let doc = ws.create_new(LibrarySet::V128).unwrap();
-    let (_, _, installed) = ws.install_uploaded_h5p(&doc.session_id, &older).unwrap();
+    let package = ws
+        .install_uploaded_h5p(&doc.session_id, &older)
+        .await
+        .unwrap();
+    let installed = package.unwrap().installed;
     assert!(installed.is_empty());
     assert_eq!(installed_patch(&ws), 79);
 }

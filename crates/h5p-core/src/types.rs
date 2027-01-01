@@ -157,6 +157,9 @@ pub struct LibraryJson {
     pub author: Option<String>,
     #[serde(default)]
     pub license: Option<String>,
+    /// Lowest H5P core the library works with, `{majorVersion, minorVersion}`.
+    #[serde(default)]
+    pub core_api: Option<Value>,
 }
 
 fn deserialize_runnable<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -175,6 +178,19 @@ where
 impl LibraryJson {
     pub fn id(&self) -> LibraryId {
         LibraryId::new(&self.machine_name, self.major_version, self.minor_version)
+    }
+
+    /// The H5P core version (major, minor) the library needs, if it names one.
+    pub fn core_api_needed(&self) -> Option<(u32, u32)> {
+        let core = self.core_api.as_ref()?;
+        let number = |key: &str| {
+            let value = core.get(key)?;
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        Some((number("majorVersion")?, number("minorVersion")?))
     }
 
     pub fn supports_fullscreen(&self) -> bool {

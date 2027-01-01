@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Downloads all officially published H5P Content Type Hub libraries compatible with H5P Core 1.28
-# from https://api.h5p.org/v1/content-types/ into assets/h5p/libraries-v128.
+# from https://hub-api.h5p.org/v1/content-types/ into assets/h5p/libraries-v128.
 #
 #   scripts/fetch-official-libraries.sh
 #
@@ -24,7 +24,7 @@ import uuid
 import zipfile
 
 target_dir = sys.argv[1]
-HUB_BASE = os.environ.get("H5P_OFFICIAL_HUB_URL", "https://api.h5p.org/v1").rstrip("/")
+HUB_BASE = os.environ.get("H5P_OFFICIAL_HUB_URL", "https://hub-api.h5p.org/v1").rstrip("/")
 CORE_MAJOR = 1
 CORE_MINOR = 28
 

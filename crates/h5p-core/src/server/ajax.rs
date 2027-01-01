@@ -1,3 +1,4 @@
+use crate::hub::InstallableState;
 use crate::libraries::{InstalledLibrary, LibraryStore};
 use crate::package::find_editor_addons;
 use crate::server::AppState;
@@ -87,10 +88,8 @@ pub(crate) fn build_content_type_cache_json(
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for ct in &hub_items {
-        let compatible = (
-            ct.core_api_version_needed.major,
-            ct.core_api_version_needed.minor,
-        ) <= (manifest.core_api_major, manifest.core_api_minor);
+        let installable = state.workspace.installability(&ct.id);
+        let refused = installable.state == InstallableState::No;
         let local = local_by_machine.get(&ct.id).copied();
         let installed = local.is_some();
         let is_up_to_date = match local {
@@ -100,7 +99,7 @@ pub(crate) fn build_content_type_cache_json(
             }
             None => false,
         };
-        let can_install = hub_enabled && compatible && (!installed || !is_up_to_date);
+        let can_install = hub_enabled && !refused && (!installed || !is_up_to_date);
         let icon = ct.icon.clone().or_else(|| {
             local.and_then(|l| {
                 l.has_file("icon.svg").then(|| {
@@ -119,16 +118,29 @@ pub(crate) fn build_content_type_cache_json(
             ct.id.clone()
         };
 
+        // The editor's hub page leaves out a type that needs a newer core or is restricted. It is
+        // sent without these marks and says itself why it can't be installed.
+        let core = (manifest.core_api_major, manifest.core_api_minor);
+        let needed = ct.core_api_version_needed.as_ref();
+        let (core_major, core_minor) =
+            needed.map_or(core, |needed| (needed.major, needed.minor).min(core));
+        let (summary, description) = if refused && !installed {
+            let note = format!("Can't be installed: {}", installable.message);
+            (note.clone(), format!("{note}\n{}", ct.description))
+        } else {
+            (ct.summary.clone(), ct.description.clone())
+        };
+
         let mut entry = json!({
             "machineName": ct.id,
             "majorVersion": ct.version.major,
             "minorVersion": ct.version.minor,
             "patchVersion": ct.version.patch,
-            "h5pMajorVersion": ct.core_api_version_needed.major,
-            "h5pMinorVersion": ct.core_api_version_needed.minor,
+            "h5pMajorVersion": core_major,
+            "h5pMinorVersion": core_minor,
             "title": title,
-            "summary": ct.summary,
-            "description": ct.description,
+            "summary": summary,
+            "description": description,
             "owner": ct.owner,
             "icon": icon,
             "createdAt": ct.created_at,
@@ -144,7 +156,8 @@ pub(crate) fn build_content_type_cache_json(
             "installed": installed,
             "isUpToDate": is_up_to_date,
             "canInstall": can_install,
-            "restricted": false
+            "restricted": false,
+            "installable": installable
         });
         if let (Some(l), Some(obj)) = (local, entry.as_object_mut()) {
             obj.insert("localMajorVersion".into(), json!(l.id.major_version));
@@ -180,7 +193,9 @@ pub(crate) fn build_content_type_cache_json(
             "installed": true,
             "isUpToDate": true,
             "canInstall": false,
-            "restricted": false
+            // An installed library can be used, whatever the hub says.
+            "restricted": false,
+            "installable": state.workspace.installability(&lib.id.machine_name)
         }));
     }
 

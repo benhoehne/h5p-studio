@@ -235,9 +235,12 @@ fn visit_deps(
 }
 
 /// Scans a single directory of `<machineName>-<major>.<minor>/library.json` folders in parallel.
+/// Hidden folders belong to a running installation.
 pub fn scan_dir(root: &Path) -> Result<HashMap<LibraryId, InstalledLibrary>> {
     let entries: Vec<PathBuf> = std::fs::read_dir(root)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
 

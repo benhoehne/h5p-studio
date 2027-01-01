@@ -1,3 +1,4 @@
+use crate::install::InstallOutcome;
 use crate::libraries::LibraryStore;
 use crate::server::ajax::{build_content_type_cache_json, AjaxQuery};
 use crate::server::AppState;
@@ -45,6 +46,7 @@ pub async fn handle_post_ajax(
                             "minorVersion": lib.id.minor_version,
                             "title": lib.meta.title,
                             "runnable": lib.meta.runnable,
+                            // An installed library can be used, whatever the hub says.
                             "restricted": false,
                             "tutorialUrl": "",
                             "metadataSettings": lib.meta.metadata_settings
@@ -101,6 +103,15 @@ pub async fn handle_post_ajax(
     }
 }
 
+fn install_declined() -> Response {
+    Json(json!({
+        "success": false,
+        "message": "Nothing was installed.",
+        "errorCode": "INSTALL_DECLINED"
+    }))
+    .into_response()
+}
+
 async fn handle_library_install(state: AppState, session_id: String, q: AjaxQuery) -> Response {
     if state.workspace.hub_config().base_url.is_none() {
         return (
@@ -124,20 +135,24 @@ async fn handle_library_install(state: AppState, session_id: String, q: AjaxQuer
         )
             .into_response();
     };
-    if let Err(e) = state
+    match state
         .workspace
-        .install_library_from_hub(&machine_name)
+        .install_library_from_hub(Some(&session_id), &machine_name)
         .await
     {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "success": false,
-                "message": e.to_string(),
-                "errorCode": "HUB_INSTALL_FAILED"
-            })),
-        )
-            .into_response();
+        Ok(InstallOutcome::Installed(_)) => {}
+        Ok(InstallOutcome::Declined) => return install_declined(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "success": false,
+                    "message": e.to_string(),
+                    "errorCode": "HUB_INSTALL_FAILED"
+                })),
+            )
+                .into_response();
+        }
     }
     let Ok(session_arc) = state.workspace.get_session(&session_id) else {
         return (
@@ -269,59 +284,39 @@ async fn handle_library_upload(state: AppState, session_id: String, req: Request
             .into_response();
     };
 
-    let state_clone = state.clone();
-    let sid_clone = session_id.clone();
-    let upload_path = h5p_path.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        let (h5p_json, content_json, installed_ids) = state_clone
-            .workspace
-            .install_uploaded_h5p(&sid_clone, &upload_path)?;
-        let refreshed_view = Arc::clone(
-            &state_clone
-                .workspace
-                .get_session(&sid_clone)?
-                .read()
-                .library_view,
-        );
-        let content_types =
-            build_content_type_cache_json(&state_clone, &sid_clone, &refreshed_view);
-        Ok::<_, crate::error::H5pError>((h5p_json, content_json, content_types, installed_ids))
-    })
-    .await;
-
+    let result = state
+        .workspace
+        .install_uploaded_h5p(&session_id, &h5p_path)
+        .await;
     let _ = tokio::fs::remove_file(&h5p_path).await;
-
-    match res {
-        Ok(Ok((h5p_json, content_json, content_types, installed_ids))) => {
-            tracing::info!(
-                session_id = %session_id,
-                installed_count = installed_ids.len(),
-                "Uploaded H5P package processed"
-            );
-            Json(json!({
-                "success": true,
-                "data": {
-                    "h5p": h5p_json,
-                    "content": content_json,
-                    "contentTypes": content_types
-                }
-            }))
-            .into_response()
-        }
-        Ok(Err(err)) => {
+    let package = match result {
+        Ok(Some(package)) => package,
+        Ok(None) => return install_declined(),
+        Err(err) => {
             tracing::warn!(session_id = %session_id, error = %err, "Library upload rejected");
-            (
+            return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "success": false, "message": err.to_string() })),
             )
-                .into_response()
+                .into_response();
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "success": false, "message": err.to_string() })),
-        )
-            .into_response(),
-    }
+    };
+    tracing::info!(
+        session_id = %session_id,
+        installed_count = package.installed.len(),
+        "Uploaded H5P package processed"
+    );
+    let view = Arc::clone(&session_arc.read().library_view);
+    let content_types = build_content_type_cache_json(&state, &session_id, &view);
+    Json(json!({
+        "success": true,
+        "data": {
+            "h5p": package.h5p_json,
+            "content": package.content_json,
+            "contentTypes": content_types
+        }
+    }))
+    .into_response()
 }
 
 async fn handle_file_upload(

@@ -3,9 +3,10 @@ use h5p_core::{CoreAssetManifest, H5pAssetPaths, LibrarySet, WorkspaceManager};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-fn workspace(tmp: &Path) -> WorkspaceManager {
+fn workspace(tmp: &Path) -> Arc<WorkspaceManager> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let paths = H5pAssetPaths {
         core_dir: root.join("core"),
@@ -15,7 +16,9 @@ fn workspace(tmp: &Path) -> WorkspaceManager {
         user_libraries_dir: Some(tmp.join("user")),
         mathjax_dir: None,
     };
-    WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap()
+    let ws = WorkspaceManager::new(paths, CoreAssetManifest::embedded_v128().unwrap()).unwrap();
+    ws.set_install_approver(Arc::new(|_| Box::pin(async { true })));
+    Arc::new(ws)
 }
 
 fn package_without_content(path: &Path) {
@@ -48,14 +51,17 @@ fn a_package_without_content_is_not_opened() {
     assert!(error.to_string().contains("Missing content/content.json"));
 }
 
-#[test]
-fn an_upload_without_content_is_refused_and_installs_nothing() {
+#[tokio::test]
+async fn an_upload_without_content_is_refused_and_installs_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = workspace(tmp.path());
     let file = tmp.path().join("in.h5p");
     package_without_content(&file);
     let doc = ws.create_new(LibrarySet::V128).unwrap();
-    let error = ws.install_uploaded_h5p(&doc.session_id, &file).unwrap_err();
+    let error = ws
+        .install_uploaded_h5p(&doc.session_id, &file)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("Missing content/content.json"));
     let installed = fs::read_dir(tmp.path().join("user")).map_or(0, |dir| dir.count());
     assert_eq!(installed, 0);

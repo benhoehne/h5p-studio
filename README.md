@@ -9,7 +9,7 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - Responsive **Preview Width** switcher (`600px`, `1000px`, `1240px`, `Full`) while keeping the editor comfortably capped at `1000px`
   - Built-in collapsible **xAPI Event Inspector** in Preview/Split view
   - Multi-window editing with native macOS/Windows/Linux menus, recent files, drag-and-drop, crash recovery, and unsaved-changes protection
-  - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — no third-party content type libraries are bundled in the installer; libraries are loaded on demand from the H5P Content Type Hub (`https://api.h5p.org/v1`) and cached locally for full offline editing
+  - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — no third-party content type libraries are bundled in the installer; libraries are loaded on demand from the H5P Content Type Hub (`https://hub-api.h5p.org/v1`) and cached locally for full offline editing
 - **Native SCORM 1.2 & Standalone HTML Export (`crates/h5p-export`)**
   - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`), **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`) or **File → Export to Standalone HTML (.zip)…** (one `.zip` with `index.html` + `index/<media>`)
   - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and a small SCORM 1.2 `h5p-adaptor.js`
@@ -18,9 +18,9 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
   - A package without `content/content.json` is refused with an error, in the app and in the CLI
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior
-  - **Content Type Hub (Official H5P Hub & [Catharsis](https://github.com/otacke/catharsis)):** Connects to the official H5P Hub (`https://api.h5p.org/v1`) on first load to browse and install official content types with one click, or switch to a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub server URL or pure **Offline** mode in **Settings → Libraries**
+  - **Content Type Hub (Official H5P Hub & [Catharsis](https://github.com/otacke/catharsis)):** Connects to the official H5P Hub (`https://hub-api.h5p.org/v1`) on first load to browse and install official content types, or switch to a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub server URL or pure **Offline** mode in **Settings → Libraries**
   - Automatically detects new or higher-patch libraries inside opened `.h5p` files (asks by default, configurable to automatic or document-only)
-  - Inspect, add/update from `.h5p`, and delete user-installed libraries in **Settings → Libraries**
+  - Inspect, add/update from `.h5p`, and delete user-installed libraries in **Settings → Libraries**. Every installation asks first and puts either all libraries of a package in place or none
 
 ## Download
 
@@ -40,7 +40,7 @@ Prebuilt installers are published on the [GitHub Releases](https://github.com/be
 
 Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** without pre-bundling third-party content type libraries:
 
-- **First launch (Official H5P Hub):** H5P Studio connects automatically to `https://api.h5p.org/v1` and loads the catalog of officially published H5P content types. Clicking **Get** or **Update** installs the content type and its dependencies into your local library store (`<app data>/libraries`), where they remain available offline.
+- **First launch (Official H5P Hub):** H5P Studio connects automatically to `https://hub-api.h5p.org/v1` and loads the catalog of officially published H5P content types. **Get** and **Update** show what will be added or replaced, with source and licenses, and after your OK install the content type and its dependencies into your local library store (`<app data>/libraries`), where they remain available offline.
 - **Custom Hub ([Catharsis](https://github.com/otacke/catharsis)):** Open **Settings → Libraries** (`Cmd/Ctrl+,`), switch **Content Type Hub** to **Custom Hub (Catharsis)**, enter your Catharsis server URL (e.g. `https://catharsis.example.org`), and click **Sync Hub**. H5P Studio supports Catharsis's `POST /sites`, `POST /content-types` (with site UUID), and `GET /content-types/:machineName` (including `referToOrigin` redirects).
 - **Offline / Local `.h5p` packages:** Switch **Content Type Hub** to **Offline (local only)** at any time, or add/update libraries directly from `.h5p` files in **Settings → Libraries** (or automatically when opening `.h5p` files containing new/updated libraries).
 

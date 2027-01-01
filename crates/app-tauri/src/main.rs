@@ -103,6 +103,12 @@ fn main() {
                 windows::apply_window_bounds(&main_win, bounds);
             }
 
+            if let Some(dir) = &user_libs {
+                if let Err(e) = h5p_core::install::clean_up_interrupted_install(dir) {
+                    tracing::warn!("Could not undo an interrupted library installation: {e}");
+                }
+            }
+
             let asset_paths = H5pAssetPaths::discover(&extra_paths, user_libs)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
             let manifest = CoreAssetManifest::embedded_v128()
@@ -150,6 +156,11 @@ fn main() {
                 settings_path,
                 settings: Mutex::new(loaded_settings),
             });
+
+            let handle_ask = app.handle().clone();
+            workspace.set_install_approver(Arc::new(move |request| {
+                Box::pin(commands::ask_install(handle_ask.clone(), request))
+            }));
 
             // Non-blocking background Hub catalog sync on startup when cache is missing or stale (offline-safe).
             if workspace.hub_config().base_url.is_some() && !workspace.hub_cache_is_fresh() {
@@ -306,9 +317,7 @@ fn main() {
             commands::update_settings,
             commands::open_external_url,
             commands::export_document_dialog,
-            commands::check_session_library_updates,
-            commands::confirm_install_libraries,
-            commands::install_session_libraries,
+            commands::offer_document_libraries,
             commands::list_installed_libraries,
             commands::add_libraries_from_dialog,
             commands::delete_installed_library,

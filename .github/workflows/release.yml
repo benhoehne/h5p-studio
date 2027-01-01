@@ -158,7 +158,7 @@ jobs:
           ### Highlights
           - **macOS Universal** installer (runs natively on both Apple Silicon and Intel Macs) alongside **Windows x64** and **Linux x64**.
           - **In-App Auto-Updater:** Checks GitHub Releases (`latest.json`) with Ed25519 signature verification (configurable in **Settings → General** or **Check for Updates…**).
-          - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — content type libraries are loaded directly from the official H5P Content Type Hub (`https://api.h5p.org/v1`) or a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub.
+          - Bundles official **H5P Core 1.28** and **H5P Editor 1.28** — content type libraries are loaded directly from the official H5P Content Type Hub (`https://hub-api.h5p.org/v1`) or a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub.
 
           ### Installers
           - **macOS (Apple Silicon & Intel Universal):** `_universal.dmg` (signed and notarized by Apple)

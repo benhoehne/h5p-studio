@@ -32,16 +32,6 @@ interface AppSettings {
   splitRatio: number;
 }
 
-interface LibraryCandidate {
-  folderName: string;
-  machineName: string;
-  title: string;
-  majorVersion: number;
-  minorVersion: number;
-  patchVersion: number;
-  existingPatchVersion: number | null;
-}
-
 interface InstalledLibraryInfo {
   folderName: string;
   machineName: string;
@@ -270,19 +260,9 @@ function currentUiLang(): string {
 async function checkSessionLibraryUpdates(sessionId: string) {
   if (checkedLibrarySessions.has(sessionId)) return;
   checkedLibrarySessions.add(sessionId);
-  if (appSettings.libraryImportPolicy === 'never') return;
 
   try {
-    const candidates = await invoke<LibraryCandidate[]>('check_session_library_updates');
-    if (!candidates || candidates.length === 0) return;
-
-    let shouldInstall = appSettings.libraryImportPolicy === 'auto';
-    if (!shouldInstall) {
-      shouldInstall = await invoke<boolean>('confirm_install_libraries', { candidates });
-    }
-    if (!shouldInstall) return;
-
-    const count = await invoke<number>('install_session_libraries');
+    const count = await invoke<number>('offer_document_libraries');
     if (count > 0 && currentDoc && currentDoc.sessionId === sessionId) {
       setStatus(
         `Installed/updated ${count} ${count === 1 ? 'library' : 'libraries'} into H5P Studio`,
@@ -291,7 +271,10 @@ async function checkSessionLibraryUpdates(sessionId: string) {
       await reloadSessionFrames();
     }
   } catch (err) {
-    console.warn('Library update check failed:', err);
+    setStatus(
+      `Libraries of the document not installed: ${err instanceof Error ? err.message : String(err)}`,
+      'err'
+    );
   }
 }
 

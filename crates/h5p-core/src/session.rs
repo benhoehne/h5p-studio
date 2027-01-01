@@ -1,16 +1,13 @@
 use crate::error::{H5pError, Result};
 use crate::hub::{
-    download_hub_package, fetch_hub_registry, normalize_hub_base_url, HubConfig, HubContentType,
-    HubDiskCache,
+    fetch_hub_registry, normalize_hub_base_url, HubConfig, HubContentType, HubDiskCache,
 };
+use crate::install::InstallApprover;
 use crate::libraries::{scan_dir, InstalledLibrary, LibraryStore};
 use crate::manifest::{CoreAssetManifest, H5pAssetPaths};
-use crate::package::{
-    copy_dir_recursive, extract_h5p_package, extract_library_package, install_extracted_libraries,
-    resolve_package_libraries, write_h5p_package_atomic,
-};
+use crate::package::{extract_h5p_package, resolve_package_libraries, write_h5p_package_atomic};
 use crate::types::{H5pJson, LibraryId, LibrarySet};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,18 +18,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryCandidate {
-    pub folder_name: String,
-    pub machine_name: String,
-    pub title: String,
-    pub major_version: u32,
-    pub minor_version: u32,
-    pub patch_version: u32,
-    pub existing_patch_version: Option<u32>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +154,14 @@ pub struct WorkspaceManager {
     hub_cache_fetched_at_ms: RwLock<u64>,
     hub_sync_lock: AsyncMutex<()>,
     library_meta_cache: RwLock<HashMap<String, Value>>,
+    pub(crate) install_approver: RwLock<Option<InstallApprover>>,
+    /// Held while the user is asked, so that questions come one after the other.
+    pub(crate) install_question: AsyncMutex<()>,
+    /// Held while the folder of installed libraries is changed.
+    pub(crate) install_lock: Mutex<()>,
+    /// Content types whose package turned out to need a newer H5P core, with the message. The
+    /// catalog doesn't tell, so this is kept until the catalog is loaded again.
+    pub(crate) refused_types: RwLock<HashMap<String, String>>,
 }
 
 impl WorkspaceManager {
@@ -191,6 +184,10 @@ impl WorkspaceManager {
             hub_cache_fetched_at_ms: RwLock::new(0),
             hub_sync_lock: AsyncMutex::new(()),
             library_meta_cache: RwLock::new(HashMap::new()),
+            install_approver: RwLock::new(None),
+            install_question: AsyncMutex::new(()),
+            install_lock: Mutex::new(()),
+            refused_types: RwLock::new(HashMap::new()),
         })
     }
 
@@ -214,6 +211,10 @@ impl WorkspaceManager {
             hub_cache_fetched_at_ms: RwLock::new(0),
             hub_sync_lock: AsyncMutex::new(()),
             library_meta_cache: RwLock::new(HashMap::new()),
+            install_approver: RwLock::new(None),
+            install_question: AsyncMutex::new(()),
+            install_lock: Mutex::new(()),
+            refused_types: RwLock::new(HashMap::new()),
         })
     }
 
@@ -284,6 +285,7 @@ impl WorkspaceManager {
             }
         }
         if url_changed {
+            self.refused_types.write().clear();
             self.hub_cache.write().clear();
             *self.hub_cache_fetched_at_ms.write() = 0;
             if let (Some(url), Some(path)) =
@@ -301,6 +303,7 @@ impl WorkspaceManager {
     }
 
     fn persist_hub_cache(&self, base_url: &str, items: &[HubContentType]) {
+        self.refused_types.write().clear();
         let now = HubDiskCache::now_ms();
         *self.hub_cache_fetched_at_ms.write() = now;
         if let Some(path) = self.hub_cache_path.read().clone() {
@@ -361,19 +364,15 @@ impl WorkspaceManager {
         }
     }
 
-    /// Downloads a content type `.h5p` package from the configured Hub (official or Catharsis)
-    /// and atomically installs all new/updated libraries into `user_libraries_dir`.
-    pub async fn install_library_from_hub(&self, machine_name: &str) -> Result<Vec<LibraryId>> {
-        let cfg = self.hub_config();
-        let Some(base_url) = cfg.base_url else {
-            return Err(H5pError::InvalidPackage(
-                "No Content Type Hub configured (offline mode)".into(),
-            ));
-        };
-        let staging = tempfile::Builder::new().prefix("h5p-hub-dl-").tempdir()?;
-        let pkg_path = staging.path().join("package.h5p");
-        download_hub_package(&base_url, machine_name, &pkg_path).await?;
-        self.install_libraries_from_h5p_file(&pkg_path)
+    pub(crate) fn open_sessions(&self) -> Vec<Arc<RwLock<DocumentSession>>> {
+        self.sessions.read().values().cloned().collect()
+    }
+
+    /// The folder for installed libraries.
+    pub(crate) fn user_libraries_dir(&self) -> Result<&Path> {
+        self.assets.user_libraries_dir.as_deref().ok_or_else(|| {
+            H5pError::InvalidPackage("User libraries folder is not configured".into())
+        })
     }
 
     pub fn libraries(&self) -> Arc<LibraryStore> {
@@ -385,148 +384,11 @@ impl WorkspaceManager {
         let fresh = Arc::new(LibraryStore::scan(&self.assets)?);
         *self.libraries.write() = Arc::clone(&fresh);
         self.library_meta_cache.write().clear();
-        let session_arcs: Vec<Arc<RwLock<DocumentSession>>> =
-            self.sessions.read().values().cloned().collect();
-        for arc in session_arcs {
+        for arc in self.open_sessions() {
             let mut s = arc.write();
             s.library_view = fresh.merged_view(s.library_set, Some(&s.embedded_libraries));
         }
         Ok(())
-    }
-
-    /// Extracts an uploaded `.h5p` package, validates and atomically installs any new/newer
-    /// libraries into `user_libraries_dir`, copies uploaded media into the session's `content/`
-    /// folder, rescans libraries, and returns `(h5p_json, content_json, installed_ids)`.
-    pub fn install_uploaded_h5p(
-        &self,
-        session_id: &str,
-        archive_path: &Path,
-    ) -> Result<(H5pJson, Value, Vec<LibraryId>)> {
-        let session_arc = self.get_session(session_id)?;
-        let staging = tempfile::Builder::new()
-            .prefix("h5p-upload-stage-")
-            .tempdir()?;
-        let extracted = extract_h5p_package(archive_path, staging.path())?;
-
-        let installed_ids = if let Some(user_dir) = &self.assets.user_libraries_dir {
-            // Compare with what is installed: the session's view can hold a newer library that
-            // only the open document has.
-            let installed_view = self.libraries().prepared_view(LibrarySet::V128);
-            install_extracted_libraries(
-                &staging.path().join("embedded_libs"),
-                user_dir,
-                &installed_view,
-            )?
-        } else {
-            // Even without a configured user overlay, validate library folders cleanly
-            let mut tmp_view = HashMap::new();
-            for (id, lib) in &extracted.embedded_libraries {
-                tmp_view.insert(id.clone(), lib.clone());
-            }
-            Vec::new()
-        };
-
-        // Copy uploaded media files (everything under content/ except content.json) into session content_dir
-        let staged_content = staging.path().join("content");
-        let target_content = session_arc.read().content_dir();
-        if staged_content.is_dir() {
-            fs::create_dir_all(&target_content)?;
-            for entry_res in fs::read_dir(&staged_content)? {
-                let entry = entry_res?;
-                let name = entry.file_name();
-                if name == "content.json" {
-                    continue;
-                }
-                let src = entry.path();
-                let dst = target_content.join(&name);
-                if src.is_dir() {
-                    copy_dir_recursive(&src, &dst)?;
-                } else if src.is_file() {
-                    fs::copy(&src, &dst)?;
-                }
-            }
-        }
-
-        if !installed_ids.is_empty() {
-            self.rescan_libraries()?;
-        }
-
-        Ok((extracted.h5p_json, extracted.content_json, installed_ids))
-    }
-
-    /// Compares a session's embedded libraries against the installed V128 + user store and
-    /// returns every embedded library that is either missing or has a strictly higher patchVersion.
-    pub fn inspect_session_library_updates(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<LibraryCandidate>> {
-        let session_arc = self.get_session(session_id)?;
-        let installed = self.libraries().prepared_view(LibrarySet::V128);
-        let embedded = session_arc.read().embedded_libraries.clone();
-
-        let mut candidates = Vec::new();
-        for (id, lib) in embedded {
-            let existing_patch = installed.get(&id).map(|e| e.meta.patch_version);
-            let is_newer = match existing_patch {
-                None => true,
-                Some(old_patch) => lib.meta.patch_version > old_patch,
-            };
-            if is_newer {
-                candidates.push(LibraryCandidate {
-                    folder_name: id.folder_name(),
-                    machine_name: id.machine_name.clone(),
-                    title: lib.meta.title.clone(),
-                    major_version: id.major_version,
-                    minor_version: id.minor_version,
-                    patch_version: lib.meta.patch_version,
-                    existing_patch_version: existing_patch,
-                });
-            }
-        }
-        candidates.sort_by(|a, b| a.folder_name.cmp(&b.folder_name));
-        Ok(candidates)
-    }
-
-    /// Atomically installs all new or higher-patch embedded libraries from an open session into
-    /// `user_libraries_dir` and rescans the library store across all open sessions.
-    pub fn install_session_embedded_libraries(&self, session_id: &str) -> Result<Vec<LibraryId>> {
-        let Some(user_dir) = &self.assets.user_libraries_dir else {
-            return Err(H5pError::InvalidPackage(
-                "User libraries folder is not configured".into(),
-            ));
-        };
-        let session_arc = self.get_session(session_id)?;
-        let embedded_dir = session_arc.read().work_dir.join("embedded_libs");
-        let installed_view = self.libraries().prepared_view(LibrarySet::V128);
-        let installed = install_extracted_libraries(&embedded_dir, user_dir, &installed_view)?;
-        if !installed.is_empty() {
-            self.rescan_libraries()?;
-        }
-        Ok(installed)
-    }
-
-    /// Extracts an `.h5p` archive to a temp staging folder, installs any new or higher-patch
-    /// libraries into `user_libraries_dir`, and rescans the library store.
-    pub fn install_libraries_from_h5p_file(&self, archive_path: &Path) -> Result<Vec<LibraryId>> {
-        let Some(user_dir) = &self.assets.user_libraries_dir else {
-            return Err(H5pError::InvalidPackage(
-                "User libraries folder is not configured".into(),
-            ));
-        };
-        let staging = tempfile::Builder::new()
-            .prefix("h5p-lib-import-")
-            .tempdir()?;
-        extract_library_package(archive_path, staging.path())?;
-        let installed_view = self.libraries().prepared_view(LibrarySet::V128);
-        let installed = install_extracted_libraries(
-            &staging.path().join("embedded_libs"),
-            user_dir,
-            &installed_view,
-        )?;
-        if !installed.is_empty() {
-            self.rescan_libraries()?;
-        }
-        Ok(installed)
     }
 
     /// Lists all installed libraries in the active V128 + user store.
@@ -568,11 +430,7 @@ impl WorkspaceManager {
 
     /// Deletes a user-installed library folder from `user_libraries_dir` and rescans the store.
     pub fn delete_user_library(&self, folder_name: &str) -> Result<()> {
-        let Some(user_dir) = &self.assets.user_libraries_dir else {
-            return Err(H5pError::InvalidPackage(
-                "User libraries folder is not configured".into(),
-            ));
-        };
+        let user_dir = self.user_libraries_dir()?;
         if folder_name.is_empty()
             || folder_name.contains('/')
             || folder_name.contains('\\')
@@ -587,6 +445,7 @@ impl WorkspaceManager {
                 "User-installed library `{folder_name}` not found (bundled libraries cannot be deleted)"
             )));
         }
+        let _guard = self.install_lock.lock();
         fs::remove_dir_all(&target)?;
         self.rescan_libraries()?;
         Ok(())

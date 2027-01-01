@@ -158,7 +158,7 @@ pub const HOTFIXES: &[Hotfix] = &[
         reason: "H5P.Video up to 1.6.76 positions the YouTube iframe through `player.g`, a minified \
                  internal name that YouTube has since changed. The TypeError leaves the iframe below \
                  the visible video area: sound, but no picture. Same change as upstream in 1.6.79, \
-                 which the official Hub at api.h5p.org does not deliver (it has 1.6.66). \
+                 which the Hub at api.h5p.org does not deliver (it has 1.6.66). \
                  https://github.com/h5p/h5p-video/issues/175 \
                  (upstream fix: https://github.com/h5p/h5p-video/pull/171)",
     },

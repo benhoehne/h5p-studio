@@ -1,4 +1,4 @@
-use h5p_core::{LibrarySet, OFFICIAL_HUB_URL};
+use h5p_core::{replaced_hub_url, LibrarySet, OFFICIAL_HUB_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -28,6 +28,17 @@ pub struct AppSettings {
     pub window_bounds: Option<WindowBounds>,
     pub recent_files: Vec<String>,
     pub split_ratio: f64,
+    /// 0 in files written before the official hub got its current address, see [`HUB_URL_VERSION`].
+    #[serde(default = "first_hub_url_version")]
+    pub hub_url_version: u32,
+}
+
+/// Raised when the address of the official hub changes: a file with a lower number gets the current
+/// address once if it names a former official one.
+const HUB_URL_VERSION: u32 = 1;
+
+fn first_hub_url_version() -> u32 {
+    0
 }
 
 impl Default for AppSettings {
@@ -44,6 +55,7 @@ impl Default for AppSettings {
             window_bounds: None,
             recent_files: Vec::new(),
             split_ratio: 0.5,
+            hub_url_version: HUB_URL_VERSION,
         }
     }
 }
@@ -62,6 +74,15 @@ impl AppSettings {
             Some(mut s) => {
                 if !(0.2..=0.8).contains(&s.split_ratio) {
                     s.split_ratio = 0.5;
+                }
+                if s.hub_url_version < HUB_URL_VERSION {
+                    if let Some(current) = replaced_hub_url(&s.hub_url) {
+                        s.hub_url = current.to_string();
+                    }
+                    s.hub_url_version = HUB_URL_VERSION;
+                    if let Err(e) = s.save_atomic(path) {
+                        tracing::warn!("Could not save the address of the official Hub: {e}");
+                    }
                 }
                 s
             }
@@ -141,10 +162,64 @@ mod tests {
             }),
             recent_files: vec!["/tmp/a.h5p".into(), "/tmp/b.h5p".into()],
             split_ratio: 0.6,
+            hub_url_version: 1,
         };
         original.save_atomic(&path).unwrap();
         let loaded = AppSettings::load_or_default(&path);
         assert_eq!(loaded, original);
+    }
+
+    /// Writes a settings file as an app without `hubUrlVersion` does, and loads it.
+    fn load_with_hub_url(url: &str) -> (tempfile::TempDir, AppSettings) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(
+            &path,
+            serde_json::json!({ "hubUrl": url, "hubSiteUuid": "u-1" }).to_string(),
+        )
+        .unwrap();
+        let loaded = AppSettings::load_or_default(&path);
+        (tmp, loaded)
+    }
+
+    #[test]
+    fn former_official_hub_address_moves_to_the_current_one() {
+        for url in [
+            "https://api.h5p.org/v1",
+            "https://api.h5p.org/v1/",
+            " https://api.h5p.org/v1/content-types ",
+        ] {
+            let (_tmp, s) = load_with_hub_url(url);
+            assert_eq!(s.hub_url, OFFICIAL_HUB_URL, "{url}");
+            assert_eq!(s.hub_site_uuid, "u-1");
+        }
+    }
+
+    #[test]
+    fn own_hub_address_and_offline_stay() {
+        for url in [
+            "https://catharsis.example.org",
+            "https://api.h5p.org/v2",
+            "",
+        ] {
+            let (_tmp, s) = load_with_hub_url(url);
+            assert_eq!(s.hub_url, url);
+        }
+    }
+
+    #[test]
+    fn hub_address_moves_only_once() {
+        let (tmp, mut s) = load_with_hub_url("https://api.h5p.org/v1");
+        let path = tmp.path().join("settings.json");
+        // The move is on disk at once, without any other change of the settings.
+        assert_eq!(AppSettings::load_or_default(&path), s);
+        // Whoever enters the former address afterwards keeps it.
+        s.hub_url = "https://api.h5p.org/v1".into();
+        s.save_atomic(&path).unwrap();
+        assert_eq!(
+            AppSettings::load_or_default(&path).hub_url,
+            "https://api.h5p.org/v1"
+        );
     }
 
     #[test]

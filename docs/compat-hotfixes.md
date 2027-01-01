@@ -122,7 +122,7 @@ Formulas on the editor canvas then pass clicks to their element, so double-click
 | | |
 |---|---|
 | Target | library `H5P.Video`, file `scripts/youtube.js` |
-| Affected releases | 1.6.60 – 1.6.76 checked. The official Hub (`https://api.h5p.org/v1`) delivered 1.6.66 with Interactive Video 1.27.9 on 2026-12-29 |
+| Affected releases | 1.6.60 – 1.6.76 checked. The Hub at `api.h5p.org` delivered 1.6.66 with Interactive Video 1.27.9 on 2026-12-29 |
 | Upstream | [h5p-video#175](https://github.com/h5p/h5p-video/issues/175), fixed in 1.6.79 by [PR #171](https://github.com/h5p/h5p-video/pull/171). According to the issue, the Hub at `api.h5p.org` no longer gets updates |
 
 **Symptoms.** In Interactive Video (and other content with H5P.Video), a YouTube video plays with sound, the timeline runs, but the video area stays black. Uploaded MP4 files are not affected.
