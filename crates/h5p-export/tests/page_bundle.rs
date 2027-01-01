@@ -695,6 +695,74 @@ fn later_files_are_those_a_script_may_ask_for() {
 }
 
 #[test]
+fn fonts_come_along_if_a_script_writes_font_rules() {
+    let package = Package::new();
+    package.file("Test.Main", "fonts/styled.woff2", "STYLED");
+    package.file("Test.Main", "fonts/scripted.woff2", "SCRIPTED");
+    package.file(
+        "Test.Main",
+        "main.css",
+        "@font-face { font-family: A; src: url(fonts/styled.woff2) }",
+    );
+    package.file("Test.Main", "later.js", "/* later */");
+    let files = library_files(&package.build().html);
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["Test.Main-1.2/later.js"]);
+
+    package.file("Test.Main", "later.js", "add('@font-face { }')");
+    let files = library_files(&package.build().html);
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        [
+            "Test.Main-1.2/fonts/scripted.woff2",
+            "Test.Main-1.2/later.js"
+        ]
+    );
+    assert_eq!(
+        files["Test.Main-1.2/fonts/scripted.woff2"],
+        "data:font/woff2;base64,U0NSSVBURUQ="
+    );
+}
+
+/// A worker has no access to the files in the page, so the speech engine of MathJax can't run
+/// there. Its data would be more than half of the page.
+#[test]
+fn formulas_in_a_page_do_without_the_speech_engine() {
+    let mut package = Package::new();
+    package.h5p["preloadedDependencies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "machineName": "H5P.MathDisplay", "majorVersion": 1, "minorVersion": 2 }));
+    package.library("H5P.MathDisplay", json!({}));
+    package.file("H5P.MathDisplay", "main.js", "/* math js */");
+    package.file("H5P.MathDisplay", "main.css", "/* math css */");
+    package.file("H5P.MathDisplay", "dist/mathjax.js", "/* mathjax */");
+
+    // Versions without it get no settings.
+    assert!(integration(&package.build().html)
+        .get("libraryConfig")
+        .is_none());
+
+    for file in ["dist/sre/speech-worker.js", "dist/sre/mathmaps/en.json"] {
+        package.file("H5P.MathDisplay", file, "{}");
+        package.file("Test.Main", file, "{}");
+    }
+    let page = package.build();
+    let options = json!({ "menuOptions": { "settings": { "enrich": false } } });
+    assert_eq!(
+        integration(&page.html)["libraryConfig"],
+        json!({ "H5P.MathDisplay": { "renderer": { "mathjax": { "config": { "options": options } } } } })
+    );
+    assert_eq!(
+        library_files(&page.html).keys().collect::<Vec<_>>(),
+        [
+            "H5P.MathDisplay-1.2/dist/mathjax.js",
+            "Test.Main-1.2/dist/sre/mathmaps/en.json",
+            "Test.Main-1.2/dist/sre/speech-worker.js",
+        ]
+    );
+}
+
+#[test]
 fn later_stylesheets_bring_their_files_along() {
     let package = Package::new();
     package.file("Test.Main", "css/theme.css", "a{background:url(img/a.png)}");

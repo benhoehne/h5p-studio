@@ -2,6 +2,7 @@
 //! page has no library folders, so these files go into the page (see `assets/library_files.js`).
 
 use crate::css::process_stylesheet;
+use crate::formulas::is_speech_file;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use h5p_core::compat;
@@ -21,7 +22,10 @@ const FORMAT_FILES: [&str; 5] = [
     "icon.svg",
 ];
 
-/// Fonts (stylesheets bring them along), documentation, patches, source maps and build sources.
+/// Fonts of today's browsers. Stylesheets bring them along, unless a script writes the rules.
+const FONT_EXTENSIONS: [&str; 4] = ["woff", "woff2", "ttf", "otf"];
+
+/// Fonts, documentation, patches, source maps and build sources.
 const SKIPPED_EXTENSIONS: [&str; 21] = [
     "woff", "woff2", "ttf", "ttc", "otf", "eot", "md", "markdown", "map", "patch", "diff", "orig",
     "rej", "scss", "sass", "less", "ts", "tsx", "jsx", "lock", "log",
@@ -106,12 +110,15 @@ pub(crate) fn later_files(
         })
         .filter(|(rel, _)| {
             !preloaded.contains(rel)
-                && may_be_asked_for(rel)
+                && (may_be_asked_for(rel) || is_font(rel))
+                && !is_speech_file(library, rel)
                 && !(sources_only && rel.starts_with("src/"))
         })
         .collect();
     // The order in the file system must not matter.
     candidates.sort();
+    let (fonts, candidates): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|(rel, _)| is_font(rel));
     let (styles, others): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|(rel, _)| extension(rel) == "css");
@@ -142,6 +149,18 @@ pub(crate) fn later_files(
             scripts.push(text);
         } else {
             found.insert(rel.clone(), data_url(&rel, &bytes));
+        }
+    }
+
+    // MathJax writes the rules for its fonts while it runs, with names it puts together.
+    if scripts.iter().any(|code| code.contains("@font-face")) {
+        for (rel, path) in fonts {
+            if in_styles.contains(&rel) {
+                continue;
+            }
+            if let Some(bytes) = read(&path) {
+                found.insert(rel.clone(), data_url(&rel, &bytes));
+            }
         }
     }
 
@@ -204,16 +223,21 @@ fn may_be_asked_for(rel: &str) -> bool {
     if folder.is_empty() && FORMAT_FILES.contains(&name) {
         return false;
     }
-    if lower.starts_with("language/")
-        || lower
-            .split('/')
-            .any(|part| part.starts_with('.') || part == "node_modules")
-    {
+    if lower.starts_with("language/") || is_hidden(&lower) {
         return false;
     }
     !SKIPPED_EXTENSIONS.contains(&extension(name).as_str())
         && !is_build_file(name)
         && !is_document(name)
+}
+
+fn is_hidden(rel: &str) -> bool {
+    rel.split('/')
+        .any(|part| part.starts_with('.') || part == "node_modules")
+}
+
+fn is_font(rel: &str) -> bool {
+    FONT_EXTENSIONS.contains(&extension(rel).as_str()) && !is_hidden(rel)
 }
 
 fn is_build_file(name: &str) -> bool {
