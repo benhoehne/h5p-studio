@@ -512,6 +512,7 @@ impl WorkspaceManager {
         self.sessions
             .write()
             .insert(id, Arc::new(RwLock::new(session)));
+        self.log_content_problems(&summary.session_id);
         Ok(summary)
     }
 
