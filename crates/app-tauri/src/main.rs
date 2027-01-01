@@ -13,6 +13,52 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+/// Where the app keeps its own files.
+#[derive(Debug)]
+struct AppFolders {
+    libraries: PathBuf,
+    workspaces: PathBuf,
+    settings: PathBuf,
+    hub_cache: PathBuf,
+}
+
+impl AppFolders {
+    /// There is no substitute for the app data folder: files elsewhere would not be found again,
+    /// and the clean-up at start deletes folders.
+    fn new<E: std::fmt::Display>(app_data_dir: Result<PathBuf, E>) -> Result<Self, String> {
+        let problem = match app_data_dir {
+            Ok(dir) if dir.is_absolute() => {
+                return Ok(Self {
+                    libraries: dir.join("libraries"),
+                    workspaces: dir.join("workspaces"),
+                    settings: dir.join("settings.json"),
+                    hub_cache: dir.join("hub-cache.json"),
+                });
+            }
+            Ok(dir) => format!("`{}` is not a full path", dir.display()),
+            Err(e) => e.to_string(),
+        };
+        Err(format!(
+            "H5P Studio could not determine its data folder: {problem}"
+        ))
+    }
+}
+
+/// Shows why the app cannot start and ends it when the message is closed. `setup` must return
+/// normally for that: a blocking dialog on the main thread would never appear.
+fn quit_with_message(app: &tauri::App, message: String) {
+    tracing::error!("{message}");
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    app.dialog()
+        .message(message)
+        .title("H5P Studio cannot start")
+        .kind(MessageDialogKind::Error)
+        .show(|_| std::process::exit(1));
+}
 
 fn main() {
     tracing_subscriber::fmt()
@@ -78,20 +124,14 @@ fn main() {
             if let Ok(res_dir) = app.path().resource_dir() {
                 extra_paths.push(res_dir.join("assets/h5p"));
             }
-            let app_data_dir = app.path().app_data_dir().ok();
-            let user_libs = app_data_dir.as_ref().map(|d| d.join("libraries"));
-            let workspaces_root = app_data_dir
-                .as_ref()
-                .map(|d| d.join("workspaces"))
-                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-workspaces"));
-            let settings_path = app_data_dir
-                .as_ref()
-                .map(|d| d.join("settings.json"))
-                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-settings.json"));
-            let hub_cache_path = app_data_dir
-                .as_ref()
-                .map(|d| d.join("hub-cache.json"))
-                .unwrap_or_else(|| std::env::temp_dir().join("h5p-studio-hub-cache.json"));
+            let folders = match AppFolders::new(app.path().app_data_dir()) {
+                Ok(folders) => folders,
+                Err(message) => {
+                    quit_with_message(app, message);
+                    return Ok(());
+                }
+            };
+            let settings_path = folders.settings;
 
             let mut loaded_settings = AppSettings::load_or_default(&settings_path);
             let recents = loaded_settings.prune_missing_recents();
@@ -103,18 +143,16 @@ fn main() {
                 windows::apply_window_bounds(&main_win, bounds);
             }
 
-            if let Some(dir) = &user_libs {
-                if let Err(e) = h5p_core::install::clean_up_interrupted_install(dir) {
-                    tracing::warn!("Could not undo an interrupted library installation: {e}");
-                }
+            if let Err(e) = h5p_core::install::clean_up_interrupted_install(&folders.libraries) {
+                tracing::warn!("Could not undo an interrupted library installation: {e}");
             }
 
-            let asset_paths = H5pAssetPaths::discover(&extra_paths, user_libs)
+            let asset_paths = H5pAssetPaths::discover(&extra_paths, Some(folders.libraries))
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
             let manifest = CoreAssetManifest::embedded_v128()
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
             let workspace = Arc::new(
-                WorkspaceManager::with_workspaces_root(asset_paths, manifest, workspaces_root)
+                WorkspaceManager::with_workspaces_root(asset_paths, manifest, folders.workspaces)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
 
@@ -124,7 +162,7 @@ fn main() {
             ) {
                 tracing::warn!("Invalid hub_url in settings.json (falling back to offline): {e}");
             }
-            workspace.set_hub_cache_path(hub_cache_path);
+            workspace.set_hub_cache_path(folders.hub_cache);
 
             let recoverable = workspace.scan_and_prune_recoverable().unwrap_or_else(|e| {
                 tracing::warn!("Failed scanning recoverable workspaces: {e}");
@@ -375,4 +413,28 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_files_live_in_the_app_data_folder() {
+        let base = std::env::temp_dir().join("app-data");
+        let folders = AppFolders::new(Ok::<_, String>(base.clone())).unwrap();
+        assert_eq!(folders.libraries, base.join("libraries"));
+        assert_eq!(folders.workspaces, base.join("workspaces"));
+        assert_eq!(folders.settings, base.join("settings.json"));
+        assert_eq!(folders.hub_cache, base.join("hub-cache.json"));
+    }
+
+    #[test]
+    fn without_an_app_data_folder_there_is_no_substitute() {
+        let err = AppFolders::new(Err("no home directory")).unwrap_err();
+        assert!(err.contains("data folder"), "{err}");
+        assert!(err.contains("no home directory"), "{err}");
+        assert!(AppFolders::new(Ok::<_, String>(PathBuf::new())).is_err());
+        assert!(AppFolders::new(Ok::<_, String>(PathBuf::from("relative/dir"))).is_err());
+    }
 }

@@ -595,7 +595,9 @@ impl WorkspaceManager {
                 continue;
             }
             let dir_name = entry.file_name().to_string_lossy().to_string();
-            if active_ids.contains(&dir_name) {
+            // Session folders are named by their id; any other folder is not ours to delete.
+            let is_session = Uuid::parse_str(&dir_name).is_ok_and(|id| id.to_string() == dir_name);
+            if !is_session || active_ids.contains(&dir_name) {
                 continue;
             }
             let meta_path = path.join("session.json");
@@ -603,7 +605,7 @@ impl WorkspaceManager {
                 .ok()
                 .and_then(|s| serde_json::from_str::<RecoverableSession>(&s).ok());
             match parsed {
-                Some(meta) if meta.dirty && Uuid::parse_str(&dir_name).is_ok() => {
+                Some(meta) if meta.dirty => {
                     recoverable.push(meta);
                 }
                 _ => {

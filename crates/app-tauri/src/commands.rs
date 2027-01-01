@@ -19,6 +19,30 @@ use tauri_plugin_dialog::{
 };
 use tauri_plugin_updater::UpdaterExt;
 
+/// What a window starts with.
+pub struct WindowStart {
+    pub document: DocumentSummary,
+    /// Why the file the window was started with could not be opened; the document is then a new one.
+    pub open_error: Option<String>,
+    /// Further queued files, each for a window of its own.
+    pub queued: Vec<PathBuf>,
+}
+
+/// The message for a file that cannot be opened.
+fn open_failure(path: &Path, reason: impl std::fmt::Display) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    format!("Could not open \"{}\": {reason}", name.to_string_lossy())
+}
+
+fn window_info(label: String, doc: DocumentSummary) -> WindowDocInfo {
+    WindowDocInfo {
+        label,
+        source_path: doc.source_path.map(PathBuf::from),
+        dirty: doc.dirty,
+        has_content_type: doc.main_library.is_some(),
+    }
+}
+
 pub struct StudioState {
     pub workspace: Arc<WorkspaceManager>,
     pub server: ServerHandle,
@@ -99,20 +123,16 @@ impl StudioState {
         pairs
             .into_iter()
             .filter_map(|(label, sid)| {
-                let sum = self.workspace.session_summary(&sid).ok()?;
-                Some(WindowDocInfo {
-                    label,
-                    source_path: sum.source_path.map(PathBuf::from),
-                    dirty: sum.dirty,
-                    has_content_type: sum.main_library.is_some(),
-                })
+                let summary = self.workspace.session_summary(&sid).ok()?;
+                Some(window_info(label, summary))
             })
             .collect()
     }
 
     /// Returns the existing session for `label` if present, or opens a pre-assigned/queued file
     /// (or creates a blank document), records `label -> session_id`, and returns any remaining
-    /// queued paths that should spawn additional windows.
+    /// queued paths that should spawn additional windows. A file that cannot be opened gives a
+    /// blank document and the reason.
     #[allow(dead_code)]
     pub fn get_or_create_window_session(
         workspace: &WorkspaceManager,
@@ -120,7 +140,7 @@ impl StudioState {
         window_initial_files: &Mutex<HashMap<String, PathBuf>>,
         pending_open_files: &Mutex<VecDeque<PathBuf>>,
         label: &str,
-    ) -> Result<(DocumentSummary, Vec<PathBuf>), String> {
+    ) -> Result<WindowStart, String> {
         Self::get_or_create_window_session_with_libset(
             workspace,
             window_sessions,
@@ -138,10 +158,14 @@ impl StudioState {
         pending_open_files: &Mutex<VecDeque<PathBuf>>,
         label: &str,
         library_set: LibrarySet,
-    ) -> Result<(DocumentSummary, Vec<PathBuf>), String> {
+    ) -> Result<WindowStart, String> {
         if let Some(existing_sid) = window_sessions.lock().unwrap().get(label).cloned() {
             if let Ok(summary) = workspace.session_summary(&existing_sid) {
-                return Ok((summary, Vec::new()));
+                return Ok(WindowStart {
+                    document: summary,
+                    open_error: None,
+                    queued: Vec::new(),
+                });
             }
         }
         let assigned = window_initial_files
@@ -149,21 +173,29 @@ impl StudioState {
             .unwrap()
             .remove(label)
             .or_else(|| pending_open_files.lock().unwrap().pop_front());
-        let doc = if let Some(path) = assigned {
+        let mut open_error = None;
+        let opened = assigned.and_then(|path| {
             workspace
                 .open_h5p(&path, library_set)
-                .map_err(|e| e.to_string())?
-        } else {
-            workspace
+                .map_err(|e| open_error = Some(open_failure(&path, e)))
+                .ok()
+        });
+        let doc = match opened {
+            Some(doc) => doc,
+            None => workspace
                 .create_new(library_set)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
         };
         window_sessions
             .lock()
             .unwrap()
             .insert(label.to_string(), doc.session_id.clone());
-        let extra: Vec<PathBuf> = pending_open_files.lock().unwrap().drain(..).collect();
-        Ok((doc, extra))
+        let queued = pending_open_files.lock().unwrap().drain(..).collect();
+        Ok(WindowStart {
+            document: doc,
+            open_error,
+            queued,
+        })
     }
 }
 
@@ -249,7 +281,7 @@ pub async fn bootstrap_app(
     let window_initial_files = state.window_initial_files.clone();
     let pending_open_files = state.pending_open_files.clone();
     let default_lib_set = state.current_library_set();
-    let (doc, extra_paths) = tauri::async_runtime::spawn_blocking(move || {
+    let start = tauri::async_runtime::spawn_blocking(move || {
         StudioState::get_or_create_window_session_with_libset(
             &workspace,
             &window_sessions,
@@ -262,12 +294,13 @@ pub async fn bootstrap_app(
     .await
     .map_err(|e| format!("Failed to join bootstrap task: {e}"))??;
 
+    let doc = start.document;
     if let Some(src) = &doc.source_path {
         state.record_recent_and_refresh_menu(&app, Path::new(src));
     }
 
     let bounds = state.saved_window_bounds();
-    for path in extra_paths {
+    for path in start.queued {
         let next_label = state.next_window_label();
         state
             .window_initial_files
@@ -283,7 +316,7 @@ pub async fn bootstrap_app(
         document: doc,
         settings,
         official_hub_url: h5p_core::OFFICIAL_HUB_URL,
-        open_error: None,
+        open_error: start.open_error,
     })
 }
 
@@ -310,8 +343,17 @@ pub async fn open_path_in_app(
                 workspace.open_h5p(&open_path, library_set)
             })
             .await
-            .map_err(|e| format!("Failed to join open task: {e}"))?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Failed to join open task: {e}"))?;
+            let doc = match doc {
+                Ok(doc) => doc,
+                Err(e) => {
+                    // Shown here because the menu, drag and drop and the system have no one
+                    // else to tell.
+                    let message = open_failure(&path, e);
+                    let _ = app.emit_to(&label, "open-failed", &message);
+                    return Err(message);
+                }
+            };
             let prev = state
                 .window_sessions
                 .lock()
@@ -513,12 +555,7 @@ pub async fn save_document_as_dialog(
         .set_parent(&window)
         .add_filter("H5P Package", &["h5p"]);
     if let Some(name) = suggested_name {
-        let fname = if name.ends_with(".h5p") {
-            name
-        } else {
-            format!("{name}.h5p")
-        };
-        dialog = dialog.set_file_name(fname);
+        dialog = dialog.set_file_name(format!("{}.h5p", sanitize_export_stem(&name)));
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     dialog.save_file(move |picked| {
@@ -706,25 +743,61 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Room for an extension within the 255 bytes most file systems allow for a name.
+const MAX_STEM_BYTES: usize = 150;
+
+/// A file or folder name made from a document title, without extension. Letters of any script
+/// stay; only what Windows, macOS or Linux refuse in a name is replaced.
 fn sanitize_export_stem(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .trim_end_matches(".h5p")
+    let mut name = raw.trim();
+    let end = name.len().saturating_sub(4);
+    if name
+        .get(end..)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".h5p"))
+    {
+        name = &name[..end];
+    }
+    let mut cleaned: String = name
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
-                c
-            } else {
-                '_'
-            }
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    // A leading dot hides the file; Windows drops trailing dots and spaces.
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    cleaned = cleaned.trim_matches(edge).to_string();
+    if is_windows_device_name(&cleaned) {
+        cleaned.insert(0, '_');
+    }
+    let mut len = cleaned.len().min(MAX_STEM_BYTES);
+    while !cleaned.is_char_boundary(len) {
+        len -= 1;
+    }
+    cleaned.truncate(len);
+    let cleaned = cleaned.trim_end_matches(edge);
+    if cleaned.is_empty() {
         "h5p-export".to_string()
     } else {
-        trimmed.to_string()
+        cleaned.to_string()
     }
+}
+
+/// True for the names Windows reserves for devices, with or without an extension.
+fn is_windows_device_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = base.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
 }
 
 #[tauri::command]
@@ -1122,7 +1195,7 @@ mod tests {
         let initial_map = Mutex::new(HashMap::new());
         let pending = Mutex::new(VecDeque::new());
 
-        let (first, extra1) = StudioState::get_or_create_window_session(
+        let first = StudioState::get_or_create_window_session(
             &ws,
             &sessions,
             &initial_map,
@@ -1130,7 +1203,7 @@ mod tests {
             "main",
         )
         .expect("first bootstrap");
-        let (second, extra2) = StudioState::get_or_create_window_session(
+        let second = StudioState::get_or_create_window_session(
             &ws,
             &sessions,
             &initial_map,
@@ -1138,9 +1211,9 @@ mod tests {
             "main",
         )
         .expect("second bootstrap");
-        assert_eq!(first.session_id, second.session_id);
-        assert!(extra1.is_empty());
-        assert!(extra2.is_empty());
+        assert_eq!(first.document.session_id, second.document.session_id);
+        assert!(first.queued.is_empty());
+        assert!(second.queued.is_empty());
     }
 
     #[tokio::test]
@@ -1170,7 +1243,7 @@ mod tests {
         let initial_map = Mutex::new(HashMap::new());
         let pending = Mutex::new(VecDeque::from(vec![p1.clone(), p2.clone()]));
 
-        let (main_doc, extra) = StudioState::get_or_create_window_session(
+        let main = StudioState::get_or_create_window_session(
             &ws,
             &sessions,
             &initial_map,
@@ -1178,14 +1251,14 @@ mod tests {
             "main",
         )
         .unwrap();
-        assert_eq!(main_doc.title, "First Doc");
-        assert_eq!(extra, vec![p2.clone()]);
+        assert_eq!(main.document.title, "First Doc");
+        assert_eq!(main.queued, vec![p2.clone()]);
 
         initial_map
             .lock()
             .unwrap()
-            .insert("doc-1".into(), extra[0].clone());
-        let (doc1, extra2) = StudioState::get_or_create_window_session(
+            .insert("doc-1".into(), main.queued[0].clone());
+        let second = StudioState::get_or_create_window_session(
             &ws,
             &sessions,
             &initial_map,
@@ -1193,9 +1266,120 @@ mod tests {
             "doc-1",
         )
         .unwrap();
-        assert_eq!(doc1.title, "Second Doc");
-        assert!(extra2.is_empty());
-        assert_ne!(main_doc.session_id, doc1.session_id);
+        assert_eq!(second.document.title, "Second Doc");
+        assert!(second.queued.is_empty());
+        assert_ne!(main.document.session_id, second.document.session_id);
+    }
+
+    #[test]
+    fn export_stem_keeps_letters_of_any_script() {
+        for name in [
+            "Übungsblatt",
+            "Übung Nr. 2 (neu)",
+            "Ελληνικά",
+            "日本語 レッスン",
+            "a+b & c#1",
+        ] {
+            assert_eq!(sanitize_export_stem(name), name);
+        }
+        assert_eq!(sanitize_export_stem(" Quiz.h5p "), "Quiz");
+        assert_eq!(sanitize_export_stem("Quiz.H5P"), "Quiz");
+    }
+
+    #[test]
+    fn export_stem_replaces_what_file_systems_refuse() {
+        assert_eq!(
+            sanitize_export_stem("a/b\\c:d*e?f\"g<h>i|j\tk\u{0}l"),
+            "a_b_c_d_e_f_g_h_i_j_k_l"
+        );
+        assert_eq!(sanitize_export_stem("Ende. . "), "Ende");
+        assert_eq!(sanitize_export_stem(".hidden"), "hidden");
+        for empty in ["", "   ", "..", ".h5p"] {
+            assert_eq!(sanitize_export_stem(empty), "h5p-export", "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn export_stem_avoids_windows_device_names() {
+        for name in [
+            "CON",
+            "con",
+            "Nul",
+            "COM1",
+            "lpt9",
+            "AUX.backup",
+            "PRN .x",
+            "COM¹",
+        ] {
+            assert_eq!(sanitize_export_stem(name), format!("_{name}"));
+        }
+        for name in ["CONSOLE", "COM10", "Con brio"] {
+            assert_eq!(sanitize_export_stem(name), name);
+        }
+    }
+
+    #[test]
+    fn export_stem_is_limited_in_bytes_on_a_char_boundary() {
+        let long = sanitize_export_stem(&"ü".repeat(300));
+        assert_eq!(long, "ü".repeat(MAX_STEM_BYTES / 2));
+        let odd = sanitize_export_stem(&format!("a{}", "€".repeat(100)));
+        assert!(odd.len() <= MAX_STEM_BYTES && odd.starts_with("a€"));
+        let dot = format!("{} .tail", "a".repeat(MAX_STEM_BYTES - 2));
+        assert_eq!(sanitize_export_stem(&dot), "a".repeat(MAX_STEM_BYTES - 2));
+    }
+
+    #[tokio::test]
+    async fn a_damaged_start_file_gives_a_new_document_and_the_reason() {
+        let ws = test_workspace();
+        let tmp = tempfile::tempdir().unwrap();
+        let broken = tmp.path().join("broken.h5p");
+        std::fs::write(&broken, b"not a zip").unwrap();
+        let queued = tmp.path().join("queued.h5p");
+        std::fs::write(&queued, b"not a zip either").unwrap();
+
+        let sessions = Mutex::new(HashMap::new());
+        let initial_map = Mutex::new(HashMap::new());
+        let pending = Mutex::new(VecDeque::from(vec![broken, queued.clone()]));
+
+        let start = StudioState::get_or_create_window_session(
+            &ws,
+            &sessions,
+            &initial_map,
+            &pending,
+            "main",
+        )
+        .expect("the window starts anyway");
+        assert_eq!(start.document.source_path, None, "not a recent file");
+        assert_eq!(start.document.main_library, None);
+        assert!(!start.document.dirty);
+        let error = start.open_error.expect("the reason");
+        assert!(error.contains("broken.h5p"), "{error}");
+        assert_eq!(start.queued, vec![queued]);
+        assert_eq!(
+            sessions.lock().unwrap().get("main"),
+            Some(&start.document.session_id)
+        );
+
+        // A file opened afterwards takes the place of the empty document.
+        let infos = vec![window_info("main".into(), start.document)];
+        let good = tmp.path().join("good.h5p");
+        assert_eq!(
+            crate::windows::choose_open_target(&infos, Some("main"), &good),
+            OpenTarget::Reuse("main".into())
+        );
+        let other = ws.create_new(LibrarySet::V128).unwrap();
+        ws.save_session(
+            &other.session_id,
+            SavePayload {
+                main_library: "Test.Main 1.1".into(),
+                params: serde_json::json!({}),
+                metadata: serde_json::json!({ "title": "Good" }),
+            },
+            Some(good.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.open_h5p(&good, LibrarySet::V128).unwrap().title, "Good");
     }
 
     #[test]

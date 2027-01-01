@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LivePreview } from './live-preview';
+import { syncPreview } from './preview-sync';
+import { recoveredStatus, startStatus } from './status';
 
 type LibrarySet = 'v128' | 'classic';
 type ViewMode = 'edit' | 'preview' | 'split';
@@ -233,6 +235,7 @@ function appendXapiEvent(timestamp: number, statement: unknown) {
 
 function setStatus(msg: string, kind: '' | 'ok' | 'err' = '') {
   $statusMsg.textContent = msg;
+  $statusMsg.title = msg;
   $statusMsg.className = `status-msg ${kind}`.trim();
 }
 
@@ -427,9 +430,14 @@ async function isDirty(): Promise<boolean> {
 
 /**
  * `commit` also takes over the text of the field the cursor is in. For actions of the user only: in
- * the background it would interfere with typing.
+ * the background it would interfere with typing. `includeOpen` puts that text into the answer alone
+ * and leaves the editor as it is.
  */
-function requestEditorContent(strict: boolean, commit: boolean): Promise<SavePayload> {
+function requestEditorContent(
+  strict: boolean,
+  commit: boolean,
+  includeOpen = false
+): Promise<SavePayload> {
   return new Promise((resolve, reject) => {
     const win = $frameEditor.contentWindow;
     if (!win) {
@@ -452,7 +460,7 @@ function requestEditorContent(strict: boolean, commit: boolean): Promise<SavePay
         reject(err);
       },
     });
-    win.postMessage({ type: 'h5p-request-content', requestId, strict, commit }, '*');
+    win.postMessage({ type: 'h5p-request-content', requestId, strict, commit, includeOpen }, '*');
   });
 }
 
@@ -476,17 +484,18 @@ const livePreview = new LivePreview<SavePayload>(
   }
 );
 
-async function syncAndRefreshPreview() {
-  if (!currentDoc) return;
-  await livePreview.exclusive(async () => {
-    try {
-      const payload = await requestEditorContent(false, true);
-      await applyEditorContent(payload);
-      livePreview.shown(payload);
-    } catch {
-      // Fall back to existing state if editor has no selection yet
-    }
-    loadPreviewFrame();
+/** False if the editor's content could not be taken over; the status line then says why. */
+async function syncAndRefreshPreview(): Promise<boolean> {
+  if (!currentDoc) return true;
+  return livePreview.exclusive(async () => {
+    const problem = await syncPreview<SavePayload>({
+      read: () => requestEditorContent(false, true),
+      apply: applyEditorContent,
+      shown: (payload) => livePreview.shown(payload),
+      load: loadPreviewFrame,
+    });
+    if (problem) setStatus(`The preview does not show the latest changes: ${problem}`, 'err');
+    return !problem;
   });
 }
 
@@ -1019,8 +1028,7 @@ async function init() {
     if (!currentDoc) return;
     try {
       await invoke('reset_learner_state');
-      $framePreview.src = `${serverUrl}/view/player/${currentDoc.sessionId}?t=${Date.now()}&lang=${currentUiLang()}&width=${currentUiWidth()}`;
-      setStatus('Learner state reset');
+      if (await syncAndRefreshPreview()) setStatus('Learner state reset');
     } catch (err) {
       setStatus(`Reset failed: ${err instanceof Error ? err.message : String(err)}`, 'err');
     }
@@ -1105,6 +1113,10 @@ async function init() {
     }
   });
 
+  await currentWin.listen<string>('open-failed', (event) => {
+    setStatus(event.payload, 'err');
+  });
+
   await currentWin.listen('close-requested', async () => {
     try {
       if (await guardUnsaved()) {
@@ -1141,7 +1153,8 @@ async function init() {
       btn.classList.toggle('active', btn.dataset.mode === viewMode);
     });
   }
-  setStatus(`Ready in ${Math.round(performance.now() - t0)} ms`, 'ok');
+  const start = startStatus(boot.openError, performance.now() - t0);
+  setStatus(start.msg, start.kind);
   loadSessionFrames(boot.document);
 
   if (currentWin.label === 'main' && appSettings.autoCheckUpdates) {
@@ -1161,7 +1174,8 @@ async function init() {
       if (shouldRecover) {
         const reused = await invoke<DocumentSummary | null>('recover_document', { id: item.id });
         if (reused) {
-          setStatus(`Recovered "${reused.title}"`, 'ok');
+          const status = recoveredStatus(reused.title, boot.openError);
+          setStatus(status.msg, status.kind);
           loadSessionFrames(reused);
         }
       } else {
@@ -1198,7 +1212,7 @@ async function init() {
       .then(async (dirty) => {
         if (!dirty || !currentDoc) return;
         try {
-          const payload = await requestEditorContent(false, false);
+          const payload = await requestEditorContent(false, false, true);
           await invoke<DocumentSummary>('apply_preview_state', { payload });
         } catch {
           // No content type selected yet or transient editor state
