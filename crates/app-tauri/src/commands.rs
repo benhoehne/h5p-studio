@@ -512,12 +512,7 @@ pub async fn save_document_as_dialog(
         .set_parent(&window)
         .add_filter("H5P Package", &["h5p"]);
     if let Some(name) = suggested_name {
-        let fname = if name.ends_with(".h5p") {
-            name
-        } else {
-            format!("{name}.h5p")
-        };
-        dialog = dialog.set_file_name(fname);
+        dialog = dialog.set_file_name(format!("{}.h5p", sanitize_export_stem(&name)));
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     dialog.save_file(move |picked| {
@@ -705,25 +700,61 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Room for an extension within the 255 bytes most file systems allow for a name.
+const MAX_STEM_BYTES: usize = 150;
+
+/// A file or folder name made from a document title, without extension. Letters of any script
+/// stay; only what Windows, macOS or Linux refuse in a name is replaced.
 fn sanitize_export_stem(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .trim_end_matches(".h5p")
+    let mut name = raw.trim();
+    let end = name.len().saturating_sub(4);
+    if name
+        .get(end..)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".h5p"))
+    {
+        name = &name[..end];
+    }
+    let mut cleaned: String = name
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
-                c
-            } else {
-                '_'
-            }
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    // A leading dot hides the file; Windows drops trailing dots and spaces.
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    cleaned = cleaned.trim_matches(edge).to_string();
+    if is_windows_device_name(&cleaned) {
+        cleaned.insert(0, '_');
+    }
+    let mut len = cleaned.len().min(MAX_STEM_BYTES);
+    while !cleaned.is_char_boundary(len) {
+        len -= 1;
+    }
+    cleaned.truncate(len);
+    let cleaned = cleaned.trim_end_matches(edge);
+    if cleaned.is_empty() {
         "h5p-export".to_string()
     } else {
-        trimmed.to_string()
+        cleaned.to_string()
     }
+}
+
+/// True for the names Windows reserves for devices, with or without an extension.
+fn is_windows_device_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = base.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
 }
 
 #[tauri::command]
@@ -1214,6 +1245,63 @@ mod tests {
         assert_eq!(doc1.title, "Second Doc");
         assert!(extra2.is_empty());
         assert_ne!(main_doc.session_id, doc1.session_id);
+    }
+
+    #[test]
+    fn export_stem_keeps_letters_of_any_script() {
+        for name in [
+            "Übungsblatt",
+            "Übung Nr. 2 (neu)",
+            "Ελληνικά",
+            "日本語 レッスン",
+            "a+b & c#1",
+        ] {
+            assert_eq!(sanitize_export_stem(name), name);
+        }
+        assert_eq!(sanitize_export_stem(" Quiz.h5p "), "Quiz");
+        assert_eq!(sanitize_export_stem("Quiz.H5P"), "Quiz");
+    }
+
+    #[test]
+    fn export_stem_replaces_what_file_systems_refuse() {
+        assert_eq!(
+            sanitize_export_stem("a/b\\c:d*e?f\"g<h>i|j\tk\u{0}l"),
+            "a_b_c_d_e_f_g_h_i_j_k_l"
+        );
+        assert_eq!(sanitize_export_stem("Ende. . "), "Ende");
+        assert_eq!(sanitize_export_stem(".hidden"), "hidden");
+        for empty in ["", "   ", "..", ".h5p"] {
+            assert_eq!(sanitize_export_stem(empty), "h5p-export", "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn export_stem_avoids_windows_device_names() {
+        for name in [
+            "CON",
+            "con",
+            "Nul",
+            "COM1",
+            "lpt9",
+            "AUX.backup",
+            "PRN .x",
+            "COM¹",
+        ] {
+            assert_eq!(sanitize_export_stem(name), format!("_{name}"));
+        }
+        for name in ["CONSOLE", "COM10", "Con brio"] {
+            assert_eq!(sanitize_export_stem(name), name);
+        }
+    }
+
+    #[test]
+    fn export_stem_is_limited_in_bytes_on_a_char_boundary() {
+        let long = sanitize_export_stem(&"ü".repeat(300));
+        assert_eq!(long, "ü".repeat(MAX_STEM_BYTES / 2));
+        let odd = sanitize_export_stem(&format!("a{}", "€".repeat(100)));
+        assert!(odd.len() <= MAX_STEM_BYTES && odd.starts_with("a€"));
+        let dot = format!("{} .tail", "a".repeat(MAX_STEM_BYTES - 2));
+        assert_eq!(sanitize_export_stem(&dot), "a".repeat(MAX_STEM_BYTES - 2));
     }
 
     #[test]
