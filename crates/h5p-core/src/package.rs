@@ -59,11 +59,12 @@ pub fn extract_h5p_package_with_limits(
     let h5p_json: H5pJson = serde_json::from_str(&fs::read_to_string(&h5p_json_path)?)?;
 
     let content_json_path = work_dir.join("content").join("content.json");
-    let content_json: Value = if content_json_path.is_file() {
-        serde_json::from_str(&fs::read_to_string(&content_json_path)?)?
-    } else {
-        Value::Object(serde_json::Map::new())
-    };
+    if !content_json_path.is_file() {
+        return Err(H5pError::InvalidPackage(
+            "Missing content/content.json in archive".into(),
+        ));
+    }
+    let content_json: Value = serde_json::from_str(&fs::read_to_string(&content_json_path)?)?;
 
     let embedded_libraries = scan_dir(&work_dir.join("embedded_libs")).unwrap_or_default();
 

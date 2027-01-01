@@ -134,6 +134,31 @@ fn format_dep_set(deps: &[LibraryDependency]) -> BTreeSet<String> {
     deps.iter().map(|d| d.id().folder_name()).collect()
 }
 
+/// The libraries that the given ones require, directly or through others, in the versions the open
+/// document uses. A package can list fewer than its own (newer) libraries require.
+fn required_libraries(
+    ws: &WorkspaceManager,
+    session_id: &str,
+    deps: &[LibraryDependency],
+) -> BTreeSet<String> {
+    let session = ws.get_session(session_id).unwrap();
+    let view = session.read().library_view.clone();
+    let mut required = BTreeSet::new();
+    let mut open: Vec<_> = deps.iter().map(LibraryDependency::id).collect();
+    while let Some(id) = open.pop() {
+        for dep in view
+            .get(&id)
+            .iter()
+            .flat_map(|lib| &lib.meta.preloaded_dependencies)
+        {
+            if required.insert(dep.id().folder_name()) {
+                open.push(dep.id());
+            }
+        }
+    }
+    required
+}
+
 /// Collects the `"library": "Name X.Y"` values anywhere in the content parameters, as folder names
 /// (`Name-X.Y`).
 fn used_libraries(params: &Value, out: &mut BTreeSet<String>) {
@@ -165,6 +190,7 @@ fn check_saved_dependencies(
     saved: &BTreeSet<String>,
     main_folder: &str,
     content: &Value,
+    required: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     if !saved.contains(main_folder) {
@@ -182,9 +208,9 @@ fn check_saved_dependencies(
         }
     }
     for lib in saved.difference(orig) {
-        if !lib.starts_with("H5P.MathDisplay-") {
+        if !lib.starts_with("H5P.MathDisplay-") && !required.contains(lib) {
             failures.push(format!(
-                "saved preloadedDependencies add `{lib}`, which is neither in the original nor an add-on"
+                "saved preloadedDependencies add `{lib}`, which is neither in the original, nor required by its libraries, nor an add-on"
             ));
         }
     }
@@ -414,6 +440,7 @@ async fn run_fixture_smoke(fixture_name: &str, lib_set: LibrarySet) {
         &saved_deps,
         &orig_h5p.main_library_id().unwrap().folder_name(),
         &orig_content,
+        &required_libraries(&ws, &sid, &orig_h5p.preloaded_dependencies),
     ));
 
     assert!(

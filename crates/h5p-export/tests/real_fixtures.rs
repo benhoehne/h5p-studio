@@ -20,45 +20,37 @@ fn real_workspace() -> WorkspaceManager {
     WorkspaceManager::new(paths, manifest).expect("real workspace init")
 }
 
-/// File names of fonts that exist at `<Library>/fonts/<file>`, in the package and in the
-/// installed V128 libraries.
-fn shipped_font_files(pkg_path: &std::path::Path) -> HashSet<String> {
-    fn lib_font(path: &str) -> Option<String> {
-        let parts: Vec<&str> = path.split('/').collect();
-        match parts.as_slice() {
-            [_, "fonts", file] if !file.is_empty() => Some((*file).to_string()),
-            _ => None,
-        }
-    }
-    let mut out = HashSet::new();
-    let mut archive = ZipArchive::new(File::open(pkg_path).unwrap()).unwrap();
-    for i in 0..archive.len() {
-        if let Some(f) = lib_font(archive.by_index(i).unwrap().name()) {
-            out.insert(f);
-        }
-    }
-    let libs = repo_root().join("assets/h5p/libraries-v128");
-    for lib in fs::read_dir(libs).into_iter().flatten().flatten() {
-        let fonts = lib.path().join("fonts");
-        for font in fs::read_dir(fonts).into_iter().flatten().flatten() {
-            if font.path().is_file() {
-                out.insert(font.file_name().to_string_lossy().into_owned());
-            }
-        }
-    }
-    out
-}
-
-/// File names of all `../fonts/<file>` references left in the HTML (query and fragment cut off).
-fn relative_font_urls(html: &str) -> HashSet<String> {
-    html.match_indices("../fonts/")
-        .map(|(i, m)| {
-            html[i + m.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                .collect()
-        })
-        .collect()
+/// The `../fonts/<file>` references in the HTML whose library has that file, as
+/// `<Library>/fonts/<file>` (query and fragment cut off). The heading of each inlined stylesheet
+/// names its library; the library is looked up in the version the export uses.
+fn font_urls_not_inlined(ws: &WorkspaceManager, session_id: &str, html: &str) -> Vec<String> {
+    let session = ws.get_session(session_id).unwrap();
+    let view = session.read().library_view.clone();
+    let lib_dir = |heading: &str| {
+        let (name, version) = heading.split_once(' ')?;
+        let mut numbers = version.split('.').map(|n| n.parse::<u32>().ok());
+        let (major, minor) = (numbers.next()??, numbers.next()??);
+        view.values()
+            .find(|lib| {
+                (
+                    lib.id.machine_name.as_str(),
+                    lib.id.major_version,
+                    lib.id.minor_version,
+                ) == (name, major, minor)
+            })
+            .map(|lib| lib.dir.clone())
+    };
+    let left = html.match_indices("../fonts/").filter_map(|(i, m)| {
+        let file: String = html[i + m.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .collect();
+        let from = html[..i].rfind("* From: ")? + "* From: ".len();
+        let heading = html[from..].lines().next()?.trim();
+        let font = lib_dir(heading)?.join("fonts").join(&file);
+        font.is_file().then(|| format!("{heading}/fonts/{file}"))
+    });
+    left.collect()
 }
 
 #[test]
@@ -81,6 +73,7 @@ fn export_all_four_real_fixtures_to_html_and_scorm12_with_xsd_and_nesting_checks
         ..ExportOptions::default()
     };
 
+    let mut with_font_icons = 0;
     for (filename, expects_media) in fixtures {
         let pkg_path = fixtures_dir.join(filename);
         assert!(
@@ -106,13 +99,8 @@ fn export_all_four_real_fixtures_to_html_and_scorm12_with_xsd_and_nesting_checks
         // `<Library>/fonts/<file>`) must be inlined. url()s to fonts that no library ships at
         // that place stay as they are: H5P.SlideDeck-1.0's SlideDeck.css refers to
         // `../fonts/source-sans-pro-v13-latin-*`, but the package ships those under dist/fonts/.
-        let resolvable = shipped_font_files(&pkg_path);
-        assert!(
-            resolvable.contains("h5p.woff"),
-            "{filename}: test setup: FontIcons fonts not found, the check would pass vacuously"
-        );
-        let left = relative_font_urls(&html);
-        let not_inlined: Vec<&String> = left.iter().filter(|f| resolvable.contains(*f)).collect();
+        with_font_icons += usize::from(html.contains("* From: H5P.FontIcons 1.0."));
+        let not_inlined = font_urls_not_inlined(&ws, &doc.session_id, &html);
         assert!(
             not_inlined.is_empty(),
             "{filename}: ../fonts/ url() to existing font files remained in HTML: {not_inlined:?}"
@@ -202,4 +190,8 @@ fn export_all_four_real_fixtures_to_html_and_scorm12_with_xsd_and_nesting_checks
             scorm_summary.media_files_count
         );
     }
+    assert!(
+        with_font_icons > 0,
+        "test setup: no fixture uses FontIcons, the font check would pass vacuously"
+    );
 }

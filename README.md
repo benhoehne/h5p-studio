@@ -13,7 +13,9 @@ A fast, offline-first native desktop editor, live player, and **SCORM 1.2 / Stan
 - **Native SCORM 1.2 & Standalone HTML Export (`crates/h5p-export`)**
   - Export directly from **File → Export to SCORM 1.2…** (`Cmd/Ctrl+E`), **File → Export to Standalone HTML…** (`Cmd/Ctrl+Shift+E`) or **File → Export to Standalone HTML (.zip)…** (one `.zip` with `index.html` + `index/<media>`)
   - Pure-Rust nesting-safe CSS bundler (preserves Core 1.28 CSS nesting), WCAG-checked brand color overrides, schema-valid SCORM 1.2 `imsmanifest.xml` / `metadata.xml`, and a small SCORM 1.2 `h5p-adaptor.js`
+  - Exported pages load no fonts or stylesheets from other servers: such an `@import` or `@font-face` source in a library is left out, and the text uses the next font of the list
   - Also ships as a fast standalone batch CLI (`h5p-export`)
+  - A package without `content/content.json` is refused with an error, in the app and in the CLI
 - **Settings & Local Library Management (`Cmd/Ctrl+,`)**
   - Configure default view mode, default preview width, editor/player language (`Auto`, `EN`, `DE`, `FR`, `ES`), and library-import behavior
   - **Content Type Hub (Official H5P Hub & [Catharsis](https://github.com/otacke/catharsis)):** Connects to the official H5P Hub (`https://api.h5p.org/v1`) on first load to browse and install official content types with one click, or switch to a custom **[Catharsis](https://github.com/otacke/catharsis)** Hub server URL or pure **Offline** mode in **Settings → Libraries**
@@ -46,7 +48,7 @@ Official H5P Studio releases bundle **H5P Core 1.28** and **H5P Editor 1.28** wi
 
 - **`crates/h5p-core`** — OS-agnostic Rust engine:
   - Declarative H5P Core 1.28 / Editor 1.28 asset manifest (`assets/h5p/core-1.28.toml`)
-  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + embedded package fallback) with multi-version resolution (`machineName-major.minor`)
+  - Layered library store (optional local `libraries-v128` + writable `<app data>/libraries` user overlay + the libraries inside the opened package, used for that document when missing or a newer patch) with multi-version resolution (`machineName-major.minor`)
   - Built-in H5P Content Type Hub & Catharsis HTTP client (`hub.rs`, pure-Rust `rustls`)
   - Zip-slip-protected streaming `.h5p` extraction and atomic `tmp → fsync → rename` saving with unused-media pruning
   - Session lifecycle, per-document save locks, crash-recovery workspaces, and embedded `axum` loopback server (`127.0.0.1:0`) with per-launch secret prefix and HTTP byte-range support

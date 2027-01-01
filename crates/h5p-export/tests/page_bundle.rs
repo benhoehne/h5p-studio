@@ -848,3 +848,72 @@ fn errors_name_what_is_missing() {
         other => panic!("{other}"),
     }
 }
+
+/// Library styles must not make an exported page load anything from a font server.
+#[test]
+fn styles_load_no_fonts_from_other_servers() {
+    let package = Package::new();
+    package.library(
+        "Test.Main",
+        json!({ "preloadedJs": [], "preloadedCss": [{ "path": "main.css" }, { "path": "faces.css" }] }),
+    );
+    package.file(
+        "Test.Main",
+        "main.css",
+        r#"/* @import url(https://kept.test/comment); */
+@import url(https://fonts.test/a?family=One:wght@400;700);
+@import url( "https://fonts.test/b" ) screen;
+@IMPORT '//fonts.test/c;d' layer(x);
+@import/**/url(http://fonts.test/e);
+@import "sub/more.css";
+.a{font-family:"One",sans-serif;content:"@import url(https://kept.test/text);"}
+.b{background:url(https://kept.test/picture.png)}
+@import url(https://fonts.test/unfinished)"#,
+    );
+    package.file(
+        "Test.Main",
+        "sub/more.css",
+        "@import url(//fonts.test/nested);\n.more{color:red}",
+    );
+    package.file(
+        "Test.Main",
+        "faces.css",
+        r#"@font-face{font-family:"Two";src:url(two.woff) format("woff"), url("https://fonts.test/two.woff2") format("woff2")}
+@font-face {
+  font-family: "Three";
+  src: url(//fonts.test/three.eot);
+  src: local("Three"), url(HTTPS://fonts.test/three.woff);
+}
+@font-face{font-family:Four;src:url(https://fonts.test/four.woff);font-weight:700}
+.c{color:blue}"#,
+    );
+    package.file("Test.Main", "two.woff", "WOFF");
+    package.file(
+        "Test.Main",
+        "later.css",
+        "@import url(https://fonts.test/later);.d{top:0}",
+    );
+    let html = package.build().html;
+    let later = library_files(&html);
+    assert!(!html.to_lowercase().contains("fonts.test"), "{html}");
+    for kept in [
+        "/* @import url(https://kept.test/comment); */",
+        "content:\"@import url(https://kept.test/text);\"",
+        "background:url(https://kept.test/picture.png)",
+        ".more{color:red}",
+        "src:url(\"data:font/woff;base64,V09GRg==\") format(\"woff\")",
+        "src: local(\"Three\")",
+        "font-family:Four",
+        "font-weight:700",
+        ".c{color:blue}",
+    ] {
+        assert!(html.contains(kept), "{kept}\n{html}");
+    }
+    run_in_node(
+        "",
+        &format!(
+            "assert.strictEqual(Buffer.from('{}'.split(',')[1], 'base64').toString(), '.d{{top:0}}');",
+            later["Test.Main-1.2/later.css"].as_str().unwrap()
+        ),
+    );
+}

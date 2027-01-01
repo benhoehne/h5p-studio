@@ -409,11 +409,13 @@ impl WorkspaceManager {
         let extracted = extract_h5p_package(archive_path, staging.path())?;
 
         let installed_ids = if let Some(user_dir) = &self.assets.user_libraries_dir {
-            let current_view = Arc::clone(&session_arc.read().library_view);
+            // Compare with what is installed: the session's view can hold a newer library that
+            // only the open document has.
+            let installed_view = self.libraries().prepared_view(LibrarySet::V128);
             install_extracted_libraries(
                 &staging.path().join("embedded_libs"),
                 user_dir,
-                &current_view,
+                &installed_view,
             )?
         } else {
             // Even without a configured user overlay, validate library folders cleanly
