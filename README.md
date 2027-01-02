@@ -151,10 +151,13 @@ cargo run --release -p h5p-export -- --help
 ## Automated Releases (CI/CD)
 
 - **CI (`.github/workflows/ci.yml`):** Runs UI build, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` on macOS, Linux, and Windows.
-- **Release:** in three steps, so that the macOS app can be signed and notarized on the maintainer's Mac:
+- **Release:** in four steps, so that the macOS app can be signed and notarized on the maintainer's Mac:
   1. Tag locally (`git tag -a v0.3.8 -m "H5P Studio v0.3.8"`) and run `scripts/package-macos.sh --tag v0.3.8`. It builds, signs, notarizes and staples the universal macOS app, its `.dmg` and the updater archive. Problems with signing show up here, before anything is pushed.
   2. `git push origin v0.3.8` starts `.github/workflows/release.yml`. It fetches official H5P Core 1.28 & Editor 1.28, builds Windows (`.exe` + `.msi`) and Linux (`.deb` + `.AppImage`), and puts them into a **draft** release.
-  3. `scripts/finish-release.sh v0.3.8` checks all files and writes `latest.json` and `SHA256SUMS.txt`; with `--publish` it uploads them and makes the release public. Installed apps see the update only then.
+     Both steps run `scripts/check-package.sh` on every built package (`.app`, `.deb`, `.AppImage`, `-setup.exe`, `.msi`): the bundled H5P.MathDisplay, H5P core and editor, MathJax and the notices must be inside.
+  3. Install one of the built packages with an empty profile (no app data, no H5P.MathDisplay in the library folder), make new content, type a formula such as `\(\pi r^2\)` and look at the preview: it has to be typeset.
+  4. `scripts/finish-release.sh v0.3.8` checks all files and writes `latest.json` and `SHA256SUMS.txt`; with `--publish` it uploads them and makes the release public. Installed apps see the update only then.
+- **Answers to issues:** a condition or known limit named in an answer ("works once … is installed") becomes a tracked task the same day.
 
 ## License
 

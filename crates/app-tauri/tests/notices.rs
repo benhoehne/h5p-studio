@@ -1,4 +1,4 @@
-//! The app packages take the third-party notices along (`scripts/check-notices.sh` checks the built
+//! The app packages take the third-party notices along (`scripts/check-package.sh` checks the built
 //! packages).
 use serde_json::Value;
 use std::fs;
@@ -73,8 +73,25 @@ fn every_list_names_all_asset_folders() {
             assert!(text.contains(part), "{list}: {part}");
         }
     }
-    assert!(read("scripts/check-notices.sh")
-        .contains("assets/h5p/bundled-libraries/H5P.MathDisplay-1.0/LICENSE.txt"));
+    let check = read("scripts/check-package.sh");
+    assert!(check.contains("MATH=assets/h5p/bundled-libraries/H5P.MathDisplay-1.0\n"));
+    for file in [
+        "library.json",
+        "dist/h5p-math-display.js",
+        "dist/mathjax.js",
+        "LICENSE.txt",
+    ] {
+        assert!(check.contains(&format!("\"$MATH/{file}\"")), "{file}");
+    }
+    let release = read(".github/workflows/release.yml");
+    let checked = release
+        .lines()
+        .position(|l| l.contains("check-package.sh"))
+        .unwrap();
+    let packages: Vec<&str> = release.lines().skip(checked - 1).take(2).collect();
+    for kind in ["*.deb", "*.AppImage", "*-setup.exe", "*.msi"] {
+        assert!(packages[0].contains(kind), "{kind}: {packages:?}");
+    }
 }
 
 /// Every font of the interface has its license text next to it, so the built interface ships it,
