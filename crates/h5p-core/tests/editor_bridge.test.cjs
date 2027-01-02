@@ -228,3 +228,28 @@ for (const [kind, before, typed, expected] of [
   params.lines[2] = null;
   assert.equal(lines({}), '[null]', 'a stored null is content');
 }
+
+{
+  // The same in a list inside a list. What the preview leaves out is only left out there: saving and
+  // the recovery copy still get the whole text, also after the preview has asked.
+  const { ask, ns, params } = openWithWidgets();
+  params.pages = [{ title: 'one', lines: ['<p>first</p>', undefined, '<p>third</p>'] }, { lines: [] }];
+  const rich = new ns.Html({ name: 'line' }, undefined, (_field, value) => {
+    params.pages[1].lines[0] = value;
+  });
+  rich.appendTo();
+  rich.ckeditor = { getData: () => '<p>typed</p>' };
+  ns.Html.current = rich;
+  const pages = (request) => ask({ strict: false, ...request }).params.pages;
+  const shown = [{ title: 'one', lines: ['<p>first</p>', '<p>third</p>'] }, { lines: [] }];
+  const whole = [shown[0], { lines: ['<p>typed</p>'] }];
+  for (let round = 0; round < 2; round += 1) {
+    assert.deepEqual(pages({ includeOpen: true }), whole, 'recovery copy');
+    assert.deepEqual(pages({}), shown, 'preview');
+  }
+  const saved = ask({ strict: true, commit: true }).params.pages;
+  assert.equal(saved[0].lines[0], '<p>first</p>');
+  assert.equal(saved[0].lines[2], '<p>third</p>');
+  assert.deepEqual(saved[1], { lines: ['<p>typed</p>'] }, 'saved');
+  assert.deepEqual(pages({}), whole, 'the preview shows the text once it is taken over');
+}
