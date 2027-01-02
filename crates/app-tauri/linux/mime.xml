@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- File type of .h5p files, see https://specifications.freedesktop.org/shared-mime-info-spec/ -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-h5p">
+    <comment>H5P package</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.h5p"/>
+  </mime-type>
+</mime-info>

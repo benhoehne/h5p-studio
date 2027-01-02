@@ -41,8 +41,17 @@
       }
     },
     "linux": {
+      "deb": {
+        "recommends": ["desktop-file-utils"],
+        "files": {
+          "/usr/share/mime/packages/com.benhoehne.h5p-studio.xml": "linux/mime.xml"
+        }
+      },
       "appimage": {
-        "bundleMediaFramework": false
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/share/mime/packages/com.benhoehne.h5p-studio.xml": "linux/mime.xml"
+        }
       }
     },
     "icon": [
@@ -65,6 +74,7 @@
         "ext": ["h5p"],
         "name": "H5P Package",
         "description": "Interactive H5P Content Package",
+        "mimeType": "application/x-h5p",
         "role": "Editor"
       }
     ]
