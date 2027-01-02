@@ -208,6 +208,17 @@
     }
   }
 
+  // The parameters without entries of a list that have no value. H5P's list makes such an entry
+  // when a later one, or an open field for a moment, gets a value. As JSON it would be `null`, and
+  // content types fail on that.
+  function withoutGaps(value) {
+    if (Array.isArray(value)) {
+      return value.filter((entry) => entry !== undefined).map(withoutGaps);
+    }
+    if (value === null || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, withoutGaps(v)]));
+  }
+
   function captureSnapshot() {
     var t0 = performance.now();
     var selector = editor.selector;
@@ -349,14 +360,13 @@
           const form = selector ? selector.form : undefined;
           const params = form ? form.params : undefined;
           const metadata = form ? form.metadata : undefined;
-          // The message is copied when it is posted.
           window.parent.postMessage(
             {
               type: 'h5p-content-response',
               requestId,
               ok: !!lib && params !== undefined,
               mainLibrary: lib || '',
-              params: params || {},
+              params: withoutGaps(params || {}),
               metadata: metadata || {},
               error: !lib || params === undefined ? 'Select a content type first' : undefined,
             },

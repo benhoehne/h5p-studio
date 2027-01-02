@@ -208,3 +208,23 @@ for (const [kind, before, typed, expected] of [
   assert.equal(ns.Html.current, rich);
   assert.equal(field.blurred, 0);
 }
+
+{
+  // The first line of a new list: H5P's list keeps the place of an entry it once got, so after a
+  // recovery copy the entry is there without a value. Content types fail on an empty entry.
+  const { ask, ns, params } = openWithWidgets();
+  const rich = new ns.Html({ name: 'line' }, undefined, (_field, value) => {
+    params.lines = params.lines || [];
+    params.lines[0] = value;
+  });
+  rich.appendTo();
+  rich.ckeditor = { getData: () => '<p>typed</p>' };
+  ns.Html.current = rich;
+  const lines = (request) => JSON.stringify(ask({ strict: false, ...request }).params.lines);
+  assert.equal(lines({}), undefined);
+  assert.equal(lines({ includeOpen: true }), '["<p>typed</p>"]');
+  assert.equal(lines({}), '[]', 'the preview gets no empty entry');
+  assert.equal(params.lines.length, 1, 'the list of the editor stays as it is');
+  params.lines[2] = null;
+  assert.equal(lines({}), '[null]', 'a stored null is content');
+}
